@@ -45,3 +45,39 @@ jobs:
           name: linux-${{ matrix.systeme }}
           path: sortie/
           if-no-files-found: ignore
+
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Construire
+        working-directory: android
+        run: |
+          code=$GITHUB_RUN_NUMBER
+          nom() { echo "-PversionCode=$1 -PversionName=$(cat ../VERSION).$1"; }
+          export JAVA_HOME=$JAVA_HOME_17_X64
+          # Versions suivantes, pour essayer la mise à jour : une normale, une qui sera « pirate »
+          for n in 1 2; do
+            ./gradlew --console=plain -q assembleEssai $(nom $((code + n)))
+            cp app/build/outputs/apk/essai/app-essai.apk /tmp/$n.apk
+          done
+          ./gradlew --console=plain -q assembleRelease assembleEssai assembleEssaiAndroidTest $(nom "$code")
+          mv /tmp/1.apk app/build/outputs/apk/suivante.apk
+          mv /tmp/2.apk app/build/outputs/apk/pirate.apk
+          mkdir -p ../sortie
+          cp app/build/outputs/apk/release/app-release-unsigned.apk ../sortie/tunnel-non-signe.apk
+          ls -l ../sortie
+      - name: Essayer dans un émulateur
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null
+          outils/essai_android.sh "$GITHUB_RUN_NUMBER"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: android
+          path: sortie/
+          if-no-files-found: ignore

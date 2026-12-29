@@ -86,20 +86,8 @@ for i, nom in enumerate("AB", 1):
     ip -n srv{nom} -6 addr add fd7d:76ee:e68f:a993::1/64 dev wg0 nodad
     ip -n srv{nom} link set wg0 up mtu 1320; ip -n srv{nom} route add 10.150.1.2/32 dev wg0
     """)
-    subprocess.Popen(["ip", "netns", "exec", f"srv{nom}", sys.executable, "-c", f"""
-import socketserver, threading
-class R(socketserver.BaseRequestHandler):
-    def handle(self): self.request.sendall(b"{nom}")
-class Dns(socketserver.BaseRequestHandler):  # répond 10.128.0.1 à toute question
-    def handle(self):
-        q, s = self.request
-        fin = q.index(0, 12) + 5
-        a = q[fin - 4:fin - 2] == bytes([0, 1])
-        r = bytes([192, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 10, 128, 0, 1]) if a else b""
-        s.sendto(q[:2] + bytes([129, 128, 0, 1, 0, a, 0, 0, 0, 0]) + q[12:fin] + r, self.client_address)
-threading.Thread(target=socketserver.UDPServer(("10.128.0.1", 53), Dns).serve_forever).start()
-socketserver.ThreadingTCPServer.allow_reuse_address = True
-socketserver.ThreadingTCPServer(("10.128.0.1", 80), R).serve_forever()"""])
+    subprocess.Popen(["ip", "netns", "exec", f"srv{nom}", sys.executable,
+                      str(Path(__file__).with_name("faux_serveur.py")), nom])
 (WG / "psk").unlink()
 (WG / "srv").unlink()
 # La sonde : tout paquet du PC autre que WireGuard vers A ou B (et que la découverte de voisins)
@@ -185,8 +173,9 @@ def faire(action, *args):
     retour = []
     action(*args, lambda erreur: (retour.append(erreur), boucle.quit()))
     if not retour:
-        GLib.timeout_add_seconds(30, boucle.quit)
+        minuteur = GLib.timeout_add_seconds(60, lambda: boucle.quit() or True)
         boucle.run()
+        GLib.source_remove(minuteur)
     ok(bool(retour) and retour[0] is None, f"{action.__name__} : {retour or 'pas de réponse'}")
 
 

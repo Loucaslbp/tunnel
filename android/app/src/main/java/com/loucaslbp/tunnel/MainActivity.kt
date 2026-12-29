@@ -1,0 +1,517 @@
+package com.loucaslbp.tunnel
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.net.VpnService
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import com.wireguard.config.Config
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+
+class MainActivity : ComponentActivity() {
+    /** Vrai pendant qu'on attend un autre écran (scanner, fichiers, autorisation). */
+    var attend = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (savedInstanceState == null && Reglages(this).majAuto) Maj.chercher(this)
+        setContent {
+            val contexte = LocalContext.current
+            MaterialTheme(
+                if (isSystemInDarkTheme()) dynamicDarkColorScheme(contexte) else dynamicLightColorScheme(contexte)
+            ) { Ecran(this) }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !attend) Maj.installerEnFond(this)
+    }
+}
+
+private val Vert = Color(0xFF1E8E5A)
+private val Orange = Color(0xFFB3590B)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Ecran(activite: MainActivity) {
+    val reglages = remember { Reglages(activite) }
+    val etat by Vpn.etat.collectAsStateWithLifecycle()
+    val maj by Maj.etat.collectAsStateWithLifecycle()
+    val portee = rememberCoroutineScope()
+    val messages = remember { SnackbarHostState() }
+    var conf by remember { mutableStateOf(reglages.conf) }
+    var favoris by remember { mutableStateOf(reglages.favoris) }
+    var pays by remember { mutableStateOf(emptyList<Pays>()) }
+    var lectures by remember { mutableIntStateOf(0) }
+    var recherche by rememberSaveable { mutableStateOf("") }
+    var montreReglages by rememberSaveable { mutableStateOf(false) }
+    var alerte by remember { mutableStateOf<String?>(null) }
+    var chiffre by remember { mutableStateOf<String?>(null) }
+
+    fun dire(texte: String) = portee.launch { messages.showSnackbar(texte) }
+
+    LaunchedEffect(lectures) {
+        val (liste, aJour) = AirVpn.pays(activite)
+        if (liste.isNotEmpty()) pays = liste
+        if (!aJour) dire("airvpn.org ne répond pas : liste des serveurs pas à jour.")
+    }
+    LaunchedEffect(etat.erreur) {
+        etat.erreur?.let { alerte = it; Vpn.erreurLue() }
+    }
+    LaunchedEffect(maj) {
+        when (val m = maj) {
+            is EtatMaj.AJour -> { dire("Tu as la dernière version (${BuildConfig.VERSION_NAME})."); Maj.lue() }
+            is EtatMaj.Echec -> { alerte = m.message; Maj.lue() }
+            else -> Unit
+        }
+    }
+
+    // ---- Connexion, avec l'autorisation VPN demandée par Android la première fois
+    var enAttente by remember { mutableStateOf<Serveur?>(null) }
+    val autorisation = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        activite.attend = false
+        val s = enAttente
+        if (s != null && VpnService.prepare(activite) == null) Vpn.connecter(s)
+        else dire("Android doit autoriser Tunnel pour se connecter.")
+        enAttente = null
+    }
+    fun aller(s: Serveur) {
+        if (etat.occupe != null) return
+        if (conf == null) return run { dire("Ajoute d'abord ta config AirVPN.") }
+        val demande = VpnService.prepare(activite)
+        if (demande == null) Vpn.connecter(s)
+        else {
+            enAttente = s
+            activite.attend = true
+            autorisation.launch(demande)
+        }
+    }
+
+    // ---- Import de la config
+    fun importer(texte: String) {
+        if (Partage.estChiffre(texte)) {
+            chiffre = texte
+            return
+        }
+        try {
+            val lue = Configs.lire(texte)
+            reglages.conf = lue
+            conf = lue
+            dire("Config enregistrée. Choisis un pays.")
+        } catch (e: Erreur) {
+            alerte = e.message
+        }
+    }
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { r ->
+        activite.attend = false
+        r.contents?.let(::importer)
+    }
+    val fichier = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        activite.attend = false
+        if (uri != null) portee.launch {
+            val texte = withContext(Dispatchers.IO) { lireTexte(activite, uri) }
+            if (texte == null) alerte = "Ce fichier est illisible." else importer(texte)
+        }
+    }
+    fun scanner() {
+        activite.attend = true
+        scanner.launch(
+            ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false)
+                .setPrompt("Vise le QR code affiché par Tunnel sur le PC").setOrientationLocked(true)
+        )
+    }
+    fun choisirFichier() {
+        activite.attend = true
+        fichier.launch(arrayOf("*/*"))
+    }
+
+    Scaffold(
+        topBar = {
+            CenterAlignedTopAppBar(
+                title = { Text("Tunnel") },
+                actions = { TextButton(onClick = { montreReglages = true }) { Text("Réglages") } }
+            )
+        },
+        snackbarHost = { SnackbarHost(messages) }
+    ) { marges ->
+        val mot = simple(recherche.trim())
+        val visibles = pays.filter { mot in it.mots }
+            .sortedWith(compareBy({ it.code !in favoris }, { simple(it.nom) }))
+        LazyColumn(contentPadding = marges, modifier = Modifier.fillMaxWidth()) {
+            (maj as? EtatMaj.Prete)?.let { prete ->
+                item("maj") { CarteMaj(prete.version, etat.connecte) { installerMaj(activite) } }
+            }
+            item("etat") {
+                val meilleur = etat.serveur?.let { s -> pays.find { it.code == s.code }?.meilleur ?: s }
+                    ?: pays.filter { it.europe }.minByOrNull { it.meilleur.charge }?.meilleur
+                Etat(etat, conf, meilleur, ::aller, ::scanner, ::choisirFichier)
+            }
+            if (conf != null) {
+                item("recherche") {
+                    OutlinedTextField(
+                        recherche, { recherche = it }, singleLine = true,
+                        placeholder = { Text("Chercher un pays ou une ville") },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+                if (mot.isEmpty()) pays.filter { it.europe }.minByOrNull { it.meilleur.charge }?.let { p ->
+                    item("rapide") {
+                        Ligne("⚡", "Le moins chargé en Europe", "${p.nom}, ${p.meilleur.charge} % de charge",
+                            etat.occupe == null, { aller(p.meilleur) })
+                    }
+                }
+                items(visibles, key = { it.code }) { p ->
+                    val n = p.serveurs.size
+                    val ici = etat.connecte && etat.serveur?.code == p.code
+                    val favori = p.code in favoris
+                    Ligne(
+                        drapeau(p.code), p.nom,
+                        "$n serveur${if (n > 1) "s" else ""}, ${p.meilleur.charge} % de charge" +
+                            if (ici) ", connecté" else "",
+                        etat.occupe == null, { aller(p.meilleur) }, ici
+                    ) {
+                        IconToggleButton(favori, {
+                            favoris = if (it) favoris + p.code else favoris - p.code
+                            reglages.favoris = favoris
+                        }) {
+                            Text(
+                                if (favori) "★" else "☆", fontSize = 22.sp,
+                                modifier = Modifier.clearAndSetSemantics {
+                                    contentDescription = "${p.nom} en favori"
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (montreReglages) FeuilleReglages(
+        reglages, etat, conf != null,
+        fermer = { montreReglages = false },
+        actualiser = { montreReglages = false; lectures++ },
+        chercherMaj = { montreReglages = false; Maj.chercher(activite, demande = true) },
+        scanner = { montreReglages = false; scanner() },
+        fichier = { montreReglages = false; choisirFichier() },
+        oublier = {
+            montreReglages = false
+            if (etat.connecte) Vpn.deconnecter()
+            reglages.conf = null
+            conf = null
+        }
+    )
+    alerte?.let { texte ->
+        AlertDialog(
+            onDismissRequest = { alerte = null }, text = { Text(texte) },
+            confirmButton = { TextButton(onClick = { alerte = null }) { Text("OK") } }
+        )
+    }
+    chiffre?.let { texte ->
+        DemandeMotDePasse(annuler = { chiffre = null }) { mdp ->
+            chiffre = null
+            portee.launch {
+                try {
+                    importer(withContext(Dispatchers.Default) { Partage.dechiffrer(texte, mdp) })
+                } catch (e: Erreur) {
+                    alerte = e.message
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CarteMaj(version: String, connecte: Boolean, installer: () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(MaterialTheme.colorScheme.primaryContainer),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        Row(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("La version $version est prête", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    if (connecte) "L'installer coupe le VPN quelques secondes."
+                    else "Elle s'installe aussi quand tu quittes l'app.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Button(onClick = installer) { Text("Installer") }
+        }
+    }
+}
+
+@Composable
+private fun Etat(
+    e: Etat, conf: Config?, propose: Serveur?, aller: (Serveur) -> Unit, scanner: () -> Unit, fichier: () -> Unit
+) {
+    val lieu = e.serveur?.let { "${it.pays}, ${it.ville} (${it.nom})" }.orEmpty()
+    val gris = MaterialTheme.colorScheme.outline
+    val (titre, detail, couleur) = when {
+        e.occupe != null -> Triple("Un instant…", e.occupe, gris)
+        e.connecte && e.ip != null -> Triple("Protégé", "$lieu\nIP visible : ${e.ip}", Vert)
+        e.connecte && e.verifie -> Triple(
+            "Tunnel sans réponse", "$lieu\nRien ne fuit, mais rien ne passe. Choisis un autre pays.", Orange
+        )
+        e.connecte -> Triple("Connecté", "$lieu\nVérification en cours…", gris)
+        conf == null -> Triple(
+            "Bienvenue",
+            "Sur ton PC, ouvre Tunnel, puis Appareils, ton téléphone, QR code. " +
+                "Tu peux aussi choisir un fichier .conf ou .tunnel.",
+            gris
+        )
+        else -> Triple("Non protégé", "Choisis un pays.", gris)
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp),
+        Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally
+    ) {
+        Box(Modifier.size(92.dp).clip(CircleShape).background(couleur), Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_tunnel), null, Modifier.size(48.dp), Color.White)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(titre, style = MaterialTheme.typography.headlineMedium)
+        Text(
+            detail, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(4.dp))
+        when {
+            e.occupe != null -> Button(onClick = {}, enabled = false) { Text("Patiente") }
+            e.connecte -> FilledTonalButton(onClick = { Vpn.deconnecter() }) { Text("Déconnecter") }
+            conf == null -> {
+                Button(onClick = scanner) { Text("Scanner le QR code") }
+                TextButton(onClick = fichier) { Text("Choisir un fichier") }
+            }
+            else -> Button(onClick = { propose?.let(aller) }, enabled = propose != null) {
+                Text(propose?.let { "Connecter (${it.pays})" } ?: "Connecter")
+            }
+        }
+    }
+}
+
+@Composable
+private fun Ligne(
+    icone: String, titre: String, detail: String, actif: Boolean, action: () -> Unit, choisie: Boolean = false,
+    fin: @Composable () -> Unit = {}
+) {
+    ListItem(
+        headlineContent = { Text(titre) },
+        supportingContent = { Text(detail) },
+        leadingContent = { Text(icone, fontSize = 26.sp, modifier = Modifier.clearAndSetSemantics {}) },
+        trailingContent = fin,
+        colors = if (choisie) ListItemDefaults.colors(MaterialTheme.colorScheme.secondaryContainer)
+        else ListItemDefaults.colors(),
+        modifier = Modifier.clickable(enabled = actif, onClick = action)
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FeuilleReglages(
+    reglages: Reglages, etat: Etat, aUneConf: Boolean, fermer: () -> Unit, actualiser: () -> Unit,
+    chercherMaj: () -> Unit, scanner: () -> Unit, fichier: () -> Unit, oublier: () -> Unit
+) {
+    val contexte = LocalContext.current
+    var local by remember { mutableStateOf(reglages.reseauLocal) }
+    var auto by remember { mutableStateOf(reglages.majAuto) }
+    var confirme by remember { mutableStateOf(false) }
+    var blocage by remember { mutableStateOf(false) }
+    val portee = rememberCoroutineScope()
+    LifecycleResumeEffect(etat.connecte) {
+        portee.launch { blocage = withContext(Dispatchers.IO) { Vpn.blocageActif() } }
+        onPauseOrDispose { }
+    }
+
+    @Composable
+    fun ligne(titre: String, detail: String? = null, fin: @Composable (() -> Unit)? = null, action: () -> Unit) =
+        ListItem(
+            headlineContent = { Text(titre) }, supportingContent = detail?.let { { Text(it) } },
+            trailingContent = fin, modifier = Modifier.clickable(onClick = action),
+            colors = ListItemDefaults.colors(Color.Transparent)
+        )
+
+    ModalBottomSheet(fermer, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            fun changeLocal(v: Boolean) {
+                local = v
+                reglages.reseauLocal = v
+                if (etat.connecte) etat.serveur?.let { Vpn.connecter(it) }
+            }
+            fun changeAuto(v: Boolean) {
+                auto = v
+                reglages.majAuto = v
+            }
+            ligne(
+                "Accès au réseau local", "Pour joindre ton NAS ou ta domotique à la maison, hors du VPN",
+                { Switch(local, ::changeLocal, Modifier.semantics { contentDescription = "Accès au réseau local" }) }
+            ) { changeLocal(!local) }
+            ligne(
+                "Couper Internet sans VPN",
+                if (blocage) "Activé dans Android"
+                else "Dans Android, touche la roue à côté de Tunnel, puis active « VPN permanent » et le blocage"
+            ) { ouvrir(contexte, Intent(Settings.ACTION_VPN_SETTINGS)) }
+            ligne("Actualiser les serveurs", action = actualiser)
+            ligne(
+                "Mises à jour automatiques", null,
+                { Switch(auto, ::changeAuto, Modifier.semantics { contentDescription = "Mises à jour automatiques" }) }
+            ) { changeAuto(!auto) }
+            ligne("Chercher une mise à jour", "Version ${BuildConfig.VERSION_NAME}", action = chercherMaj)
+            if (aUneConf) {
+                ligne("Remplacer la config", "En scannant un QR code", action = scanner)
+                ligne("Remplacer la config", "Avec un fichier", action = fichier)
+                ligne("Oublier la config", "Efface la clé de ce téléphone") { confirme = true }
+            }
+            Text(
+                "Pas de compte, pas de pistage. L'app contacte airvpn.org et github.com, rien d'autre. " +
+                    "Projet indépendant, sans lien avec AirVPN.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(16.dp)
+            )
+        }
+    }
+    if (confirme) AlertDialog(
+        onDismissRequest = { confirme = false },
+        title = { Text("Oublier la config ?") },
+        text = { Text("La clé est effacée de ce téléphone. L'appareil reste sur ton compte AirVPN.") },
+        confirmButton = { TextButton(onClick = { confirme = false; oublier() }) { Text("Oublier") } },
+        dismissButton = { TextButton(onClick = { confirme = false }) { Text("Annuler") } }
+    )
+}
+
+@Composable
+private fun DemandeMotDePasse(annuler: () -> Unit, ouvrir: (String) -> Unit) {
+    var mdp by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = annuler,
+        title = { Text("Fichier protégé") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Entre le mot de passe donné par l'expéditeur.")
+                OutlinedTextField(
+                    mdp, { mdp = it }, singleLine = true, label = { Text("Mot de passe") },
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password
+                    )
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { ouvrir(mdp) }, enabled = mdp.isNotBlank()) { Text("Ouvrir") } },
+        dismissButton = { TextButton(onClick = annuler) { Text("Annuler") } }
+    )
+}
+
+private fun installerMaj(activite: MainActivity) {
+    if (activite.packageManager.canRequestPackageInstalls()) Maj.installer(activite)
+    else ouvrir(
+        activite,
+        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activite.packageName}"))
+    )
+}
+
+private fun ouvrir(contexte: Context, intent: Intent) {
+    try {
+        contexte.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        contexte.startActivity(Intent(Settings.ACTION_SETTINGS))
+    }
+}
+
+private fun lireTexte(contexte: Context, uri: Uri): String? = try {
+    contexte.contentResolver.openInputStream(uri)?.use { entree ->
+        val octets = ByteArray(100_001)
+        var n = 0
+        while (n < octets.size) {
+            val lu = entree.read(octets, n, octets.size - n)
+            if (lu < 0) break
+            n += lu
+        }
+        if (n > 100_000) null else String(octets, 0, n)
+    }
+} catch (_: IOException) {
+    null
+} catch (_: SecurityException) {
+    null
+}

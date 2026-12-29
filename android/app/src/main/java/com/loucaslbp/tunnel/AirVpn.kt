@@ -1,0 +1,133 @@
+package com.loucaslbp.tunnel
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.Normalizer
+
+data class Serveur(val nom: String, val ville: String, val ip: String, val charge: Int, val code: String) {
+    val pays get() = NOMS[code] ?: ville
+
+    fun json(): JSONObject = JSONObject()
+        .put("nom", nom).put("ville", ville).put("ip", ip).put("charge", charge).put("code", code)
+
+    companion object {
+        fun lire(j: JSONObject) = Serveur(
+            j.getString("nom"), j.getString("ville"), j.getString("ip"), j.getInt("charge"), j.getString("code")
+        )
+    }
+}
+
+data class Pays(
+    val code: String, val nom: String, val en: String, val europe: Boolean, val serveurs: List<Serveur>
+) {
+    val meilleur get() = serveurs.first()
+    val mots = simple("$nom $en ${serveurs.joinToString(" ") { it.ville }}")
+}
+
+private val NOMS = mapOf(
+    "at" to "Autriche", "au" to "Australie", "be" to "Belgique", "bg" to "Bulgarie", "br" to "Brésil",
+    "ca" to "Canada", "ch" to "Suisse", "cz" to "Tchéquie", "de" to "Allemagne", "dk" to "Danemark",
+    "ee" to "Estonie", "es" to "Espagne", "fi" to "Finlande", "fr" to "France", "gb" to "Royaume-Uni",
+    "gr" to "Grèce", "hk" to "Hong Kong", "hu" to "Hongrie", "ie" to "Irlande", "it" to "Italie",
+    "jp" to "Japon", "lt" to "Lituanie", "lu" to "Luxembourg", "lv" to "Lettonie", "nl" to "Pays-Bas",
+    "no" to "Norvège", "nz" to "Nouvelle-Zélande", "pl" to "Pologne", "pt" to "Portugal",
+    "ro" to "Roumanie", "rs" to "Serbie", "se" to "Suède", "sg" to "Singapour", "sk" to "Slovaquie",
+    "tw" to "Taïwan", "ua" to "Ukraine", "us" to "États-Unis"
+)
+
+/** Minuscules sans accents, pour trier et chercher. */
+fun simple(texte: String) =
+    Normalizer.normalize(texte.lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
+
+fun drapeau(code: String) = code.map { Character.toString(0x1F1E6 + (it - 'a')) }.joinToString("")
+
+/** Télécharge vers [sortie], sans jamais dépasser [maxi] octets. */
+fun telecharger(url: String, maxi: Long, sortie: OutputStream, delai: Int = 15_000) {
+    val c = URL(url).openConnection() as HttpURLConnection
+    c.connectTimeout = delai
+    c.readTimeout = delai
+    c.setRequestProperty("User-Agent", "Tunnel")
+    try {
+        if (c.responseCode != 200) throw IOException("réponse ${c.responseCode}")
+        var total = 0L
+        val tampon = ByteArray(64 * 1024)
+        c.inputStream.use { entree ->
+            while (true) {
+                val n = entree.read(tampon)
+                if (n < 0) break
+                total += n
+                if (total > maxi) throw IOException("fichier trop gros")
+                sortie.write(tampon, 0, n)
+            }
+        }
+    } finally {
+        c.disconnect()
+    }
+}
+
+fun telechargerTexte(url: String, maxi: Long, delai: Int = 15_000) =
+    ByteArrayOutputStream().also { telecharger(url, maxi, it, delai) }.toString("UTF-8")
+
+object AirVpn {
+    private const val API = "https://airvpn.org/api"
+    private val IPV4 = Regex("""\d{1,3}(\.\d{1,3}){3}""")
+
+    /** Serveurs en bon état groupés par pays, le moins chargé en premier. */
+    fun trier(brut: String): List<Pays> {
+        val liste = JSONObject(brut).getJSONArray("servers")
+        val noms = HashMap<String, Pair<String, Boolean>>()
+        val serveurs = (0 until liste.length()).mapNotNull { i ->
+            val s = liste.getJSONObject(i)
+            val code = s.optString("country_code").lowercase()
+            val ip = s.optString("ip_v4_in3")
+            if (s.optString("health") != "ok" || !code.matches(Regex("[a-z]{2}")) || !ip.matches(IPV4)) null
+            else {
+                noms[code] = s.optString("country_name") to (s.optString("continent") == "Europe")
+                Serveur(s.optString("public_name"), s.optString("location"), ip, s.optInt("currentload"), code)
+            }
+        }
+        return serveurs.groupBy { it.code }.map { (code, groupe) ->
+            val (en, europe) = noms.getValue(code)
+            Pays(code, NOMS[code] ?: en, en, europe, groupe.sortedBy { it.charge })
+        }
+    }
+
+    /** Renvoie la liste et si elle est à jour, avec la dernière connue si le site ne répond pas. */
+    suspend fun pays(context: Context): Pair<List<Pays>, Boolean> = withContext(Dispatchers.IO) {
+        val memoire = File(context.cacheDir, "serveurs.json")
+        try {
+            val brut = telechargerTexte("$API/status/?format=json", 8L shl 20)
+            val pays = trier(brut)
+            if (pays.isEmpty()) throw IOException("liste vide")
+            memoire.writeText(brut)
+            pays to true
+        } catch (e: Exception) {
+            if (e !is IOException && e !is JSONException) throw e
+            runCatching { trier(memoire.readText()) }.getOrDefault(emptyList()) to false
+        }
+    }
+
+    /** Demande à AirVPN s'il nous voit passer par lui : renvoie l'IP visible, ou null. */
+    suspend fun ipVisible(): String? = withContext(Dispatchers.IO) {
+        repeat(5) { essai ->
+            if (essai > 0) delay(1000)
+            try {
+                val j = JSONObject(telechargerTexte("$API/whatismyip/?format=json", 64 * 1024, 5_000))
+                return@withContext if (j.optBoolean("airvpn")) j.optString("ip") else null
+            } catch (_: IOException) {
+            } catch (_: JSONException) {
+            }
+        }
+        null
+    }
+}
