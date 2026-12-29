@@ -203,7 +203,8 @@ def ecrire_prive(chemin, texte):
 
 def charger_etat():
     """Réglages sans aucun secret : noms des appareils, favoris, dernier serveur."""
-    etat = {"appareils": [], "pc": None, "favoris": [], "serveur": None, "maj_auto": True}
+    etat = {"appareils": [], "pc": None, "favoris": [], "serveur": None, "maj_auto": True,
+            "coupe_circuit": False}
     chemin = CONFIG / "tunnel.json"
     try:
         etat.update(json.loads(chemin.read_text(encoding="utf-8")))
@@ -321,9 +322,16 @@ def verifier_ip():
 # ================================================================ NetworkManager
 
 class Reseau:
-    """Pilote le tunnel. Le profil reste en mémoire et disparaît à la déconnexion."""
-    NOM = "Tunnel (AirVPN)"
-    INTERFACE = "tunnel-airvpn"
+    """Pilote le tunnel. Les profils restent en mémoire et disparaissent à la déconnexion.
+
+    Une « garde » (interface factice qui avale le trafic) prend le relais dès que le tunnel
+    n'est plus là : le temps de changer de pays, ou en permanence avec le coupe-circuit.
+    Seul le réseau local reste joignable.
+    """
+    TUNNEL, INTERFACE = "Tunnel (AirVPN)", "tunnel-airvpn"
+    GARDE, INTERFACE_GARDE = "Tunnel (coupe-circuit)", "tunnel-garde"
+    MARQUE = 0x7E11          # posée sur les paquets chiffrés, seuls autorisés à sortir
+    TABLE_GARDE = 0x7E12
     ACTIF = NM.ActiveConnectionState.ACTIVATED
 
     def __init__(self, change):
@@ -344,135 +352,183 @@ class Reseau:
         if prevenir:
             self._change()
 
-    def _connexion(self):
-        return next((ac for ac in self.client.get_active_connections()
-                     if ac.get_id() == self.NOM and ac.get_connection_type() == "wireguard"), None)
+    # ---- État
+
+    def _active(self, nom):
+        return next((ac for ac in self.client.get_active_connections() if ac.get_id() == nom), None)
 
     def connecte(self):
-        ac = self._connexion()
+        ac = self._active(self.TUNNEL)
         return ac is not None and ac.get_state() == self.ACTIF
+
+    def bloque(self):
+        """La garde est là, mais pas le tunnel : Internet est coupé."""
+        return self._active(self.GARDE) is not None and not self.connecte()
 
     def autres(self):
         """Les autres VPN actifs, qui peuvent se disputer les routes avec nous."""
         return [ac.get_id() for ac in self.client.get_active_connections()
-                if ac.get_connection_type() in ("wireguard", "vpn") and ac.get_id() != self.NOM]
+                if ac.get_connection_type() in ("wireguard", "vpn") and ac.get_id() != self.TUNNEL]
 
-    def profil(self, champs, serveur, ident):
+    # ---- Profils
+
+    @staticmethod
+    def _base(nom, genre, interface):
         base = NM.SettingConnection.new()
-        base.props.id, base.props.uuid, base.props.type = self.NOM, ident, "wireguard"
-        base.props.interface_name, base.props.autoconnect = self.INTERFACE, False
+        base.props.id, base.props.uuid, base.props.type = nom, str(uuid.uuid4()), genre
+        base.props.interface_name, base.props.autoconnect = interface, False
         if os.getuid():
             base.add_permission("user", GLib.get_user_name(), None)
+        return base
 
-        pair = NM.WireGuardPeer.new()
-        ok = pair.set_public_key(champs["cle_serveur"], False)
-        if champs["cle_partagee"]:
-            ok &= pair.set_preshared_key(champs["cle_partagee"], False)
-            pair.set_preshared_key_flags(NM.SettingSecretFlags.NONE)
-        ok &= pair.set_endpoint(f"{serveur['ip']}:{PORT}", False)
-        # Tout passe dans le tunnel, IPv6 compris, même si la config n'a pas d'IPv6 :
-        # il est alors bloqué au lieu de sortir hors du VPN.
-        ok &= pair.append_allowed_ip("0.0.0.0/0", False) and pair.append_allowed_ip("::/0", False)
-        pair.set_persistent_keepalive(15)
-        if not ok:
-            raise Erreur("La config de cet appareil est abîmée.")
-        wg = NM.SettingWireGuard.new()
-        wg.props.private_key, wg.props.mtu = champs["cle_privee"], champs["mtu"]
-        wg.append_peer(pair)
-
-        profil = NM.SimpleConnection.new()
-        profil.add_setting(base)
-        profil.add_setting(wg)
-        adresses = list(champs["adresses"])
-        if not any(":" in a for a in adresses):
-            adresses.append("fd00:7475:6e6e:656c::2/128")
+    @staticmethod
+    def _reglages_ip(adresses, dns, priorite):
+        """Réglages IPv4 et IPv6. Priorité DNS négative : seuls les DNS du VPN sont utilisés."""
         for famille, reglage in ((4, NM.SettingIP4Config.new()), (6, NM.SettingIP6Config.new())):
-            reglage.props.method = "manual"
+            reglage.props.method, reglage.props.dns_priority = "manual", priorite
             for a in map(ipaddress.ip_interface, adresses):
                 if a.version == famille:
                     reglage.add_address(NM.IPAddress.new(
                         socket.AF_INET if famille == 4 else socket.AF_INET6,
                         str(a.ip), a.network.prefixlen))
-            for d in map(ipaddress.ip_address, champs["dns"]):
+            for d in map(ipaddress.ip_address, dns):
                 if d.version == famille:
                     reglage.add_dns(str(d))
-            # Priorité négative : seuls les DNS du VPN sont utilisés.
-            reglage.props.dns_priority = -100
             if reglage.get_num_dns():
                 reglage.add_dns_search("~")
-            profil.add_setting(reglage)
+            yield famille, reglage
+
+    @staticmethod
+    def _assembler(*reglages):
+        profil = NM.SimpleConnection.new()
+        for r in reglages:
+            profil.add_setting(r)
         try:
             profil.verify()
         except GLib.Error as e:
             raise Erreur(f"NetworkManager refuse cette config : {e.message}") from None
         return profil
 
-    def connecter(self, champs, serveur, fini):
-        """Connecte, ou change de serveur sans couper le tunnel. fini(erreur) à la fin."""
-        ac = self._connexion()
-        appareils = ac.get_devices() if ac and ac.get_state() == self.ACTIF else []
-        if not appareils:
-            return self._activer(champs, serveur, fini)
+    def profil_tunnel(self, champs, serveur):
+        pair = NM.WireGuardPeer.new()
+        ok = pair.set_public_key(champs["cle_serveur"], False)
+        if champs["cle_partagee"]:
+            ok &= pair.set_preshared_key(champs["cle_partagee"], False)
+            pair.set_preshared_key_flags(NM.SettingSecretFlags.NONE)
+        ok &= pair.set_endpoint(f"{serveur['ip']}:{PORT}", False)
+        ok &= pair.append_allowed_ip("0.0.0.0/0", False) and pair.append_allowed_ip("::/0", False)
+        pair.set_persistent_keepalive(15)
+        if not ok:
+            raise Erreur("La config de cet appareil est abîmée.")
+        wg = NM.SettingWireGuard.new()
+        wg.props.private_key, wg.props.mtu = champs["cle_privee"], champs["mtu"]
+        wg.props.fwmark = self.MARQUE
+        wg.append_peer(pair)
+        adresses = list(champs["adresses"])
+        if not any(":" in a for a in adresses):
+            # Config sans IPv6 : on l'attire quand même dans le tunnel, où il est bloqué,
+            # au lieu de le laisser sortir hors du VPN.
+            adresses.append("fd00:7475:6e6e:656c::2/128")
+        return self._assembler(self._base(self.TUNNEL, "wireguard", self.INTERFACE), wg,
+                               *(r for _, r in self._reglages_ip(adresses, champs["dns"], -200)))
 
-        def reapplique(appareil, res):
-            try:
-                appareil.reapply_finish(res)
-            except GLib.Error:
-                # Changement impossible à chaud : on repart de zéro.
-                self.deconnecter(lambda _err: self._activer(champs, serveur, fini))
-            else:
-                fini(None)
-        appareils[0].reapply_async(self.profil(champs, serveur, ac.get_uuid()), 0, 0, None,
-                                   reapplique)
+    def profil_garde(self, champs):
+        reglages = []
+        # Adresses réservées aux interfaces factices (RFC 7600) et au rebut (RFC 6666)
+        for famille, r in self._reglages_ip(["192.0.0.8/32", "100::1/128"], champs["dns"], -100):
+            af, drapeau_af, moities = (
+                (socket.AF_INET, NM.IPRoutingRuleAsStringFlags.AF_INET, ("0.0.0.0", "128.0.0.0"))
+                if famille == 4 else
+                (socket.AF_INET6, NM.IPRoutingRuleAsStringFlags.AF_INET6, ("::", "8000::")))
+            for moitie in moities:
+                route = NM.IPRoute.new(af, moitie, 1, None, -1)
+                route.set_attribute("table", GLib.Variant("u", self.TABLE_GARDE))
+                r.add_route(route)
+            tout = "0.0.0.0/0" if famille == 4 else "::/0"
+            for regle in (f"priority 32698 from {tout} table 254 suppress_prefixlength 0",
+                          f"priority 32699 not from {tout} fwmark {self.MARQUE:#x} "
+                          f"table {self.TABLE_GARDE}"):
+                r.add_routing_rule(NM.IPRoutingRule.from_string(regle, drapeau_af, None))
+            r.props.never_default = True
+            reglages.append(r)
+        return self._assembler(self._base(self.GARDE, "dummy", self.INTERFACE_GARDE),
+                               NM.SettingDummy.new(), *reglages)
 
-    def _activer(self, champs, serveur, fini):
-        options = GLib.Variant("a{sv}", {"persist": GLib.Variant("s", "volatile")})
+    # ---- Actions : toutes finissent par appeler fini(erreur), avec None si tout va bien
 
+    @staticmethod
+    def _quand(etat, fini, trop_long):
+        """Surveille etat() : None = pas encore, "" = réussi, sinon le texte de l'erreur."""
+        limite = time.monotonic() + 20
+
+        def regarder():
+            e = etat()
+            if e is None and time.monotonic() < limite:
+                return True
+            fini(trop_long if e is None else e or None)
+            return False
+        if regarder():
+            GLib.timeout_add(100, regarder)
+
+    def _ouvrir(self, profil, fini):
         def ajoute(client, res):
             try:
                 ac = client.add_and_activate_connection2_finish(res)[0]
             except GLib.Error as e:
                 return fini(f"NetworkManager a refusé la connexion : {e.message}")
-            self._attendre(ac, fini)
-        self.client.add_and_activate_connection2(
-            self.profil(champs, serveur, str(uuid.uuid4())), None, None, options, None, ajoute)
 
-    def _attendre(self, ac, fini):
-        suivi = {}
+            def etat():
+                e = ac.get_state()
+                if e == NM.ActiveConnectionState.DEACTIVATED:
+                    return "NetworkManager n'a pas pu ouvrir le tunnel."
+                return "" if e == self.ACTIF else None
+            self._quand(etat, fini, "NetworkManager met trop de temps à ouvrir le tunnel.")
+        options = GLib.Variant("a{sv}", {"persist": GLib.Variant("s", "volatile")})
+        self.client.add_and_activate_connection2(profil, None, None, options, None, ajoute)
 
-        def terminer(erreur):
-            if suivi:
-                ac.disconnect(suivi.pop("signal"))
-                if erreur is not trop_long:
-                    GLib.source_remove(suivi["minuteur"])
-                suivi.clear()
-                fini(erreur)
-
-        def change(*_):
-            etat = ac.get_state()
-            if etat == self.ACTIF:
-                terminer(None)
-            elif etat == NM.ActiveConnectionState.DEACTIVATED:
-                terminer("NetworkManager n'a pas pu ouvrir le tunnel.")
-
-        trop_long = "NetworkManager met trop de temps à ouvrir le tunnel."
-        suivi["signal"] = ac.connect("notify::state", change)
-        suivi["minuteur"] = GLib.timeout_add_seconds(20, lambda: terminer(trop_long) and False)
-        change()
-
-    def deconnecter(self, fini, nom=None):
-        ac = self._connexion() if nom is None else next(
-            (x for x in self.client.get_active_connections() if x.get_id() == nom), None)
+    def fermer(self, nom, fini):
+        ac = self._active(nom)
         if ac is None:
             return fini(None)
+        interfaces = [d.get_iface() for d in ac.get_devices()] \
+            if ac.get_connection_type() in ("wireguard", "dummy") else []
+
+        def etat():
+            reste = self._active(nom) or any(self.client.get_device_by_iface(i) for i in interfaces)
+            return None if reste else ""
 
         def coupe(client, res):
             try:
                 client.deactivate_connection_finish(res)
             except GLib.Error as e:
                 return fini(f"NetworkManager n'a pas pu couper la connexion : {e.message}")
-            fini(None)
+            self._quand(etat, fini, "NetworkManager met trop de temps à couper la connexion.")
         self.client.deactivate_connection_async(ac, None, coupe)
+
+    def connecter(self, champs, serveur, coupe_circuit, fini):
+        tunnel, garde = self.profil_tunnel(champs, serveur), self.profil_garde(champs)
+
+        def ouvert(erreur):
+            if erreur or coupe_circuit:
+                return fini(erreur)  # après un échec, la garde reste : rien ne sort
+            self.fermer(self.GARDE, fini)
+
+        def place_libre(erreur):
+            fini(erreur) if erreur else self._ouvrir(tunnel, ouvert)
+
+        def garde_prete(erreur):
+            fini(erreur) if erreur else self.fermer(self.TUNNEL, place_libre)
+
+        if self._active(self.GARDE):
+            garde_prete(None)
+        elif self._active(self.TUNNEL) or coupe_circuit:
+            self._ouvrir(garde, garde_prete)
+        else:
+            place_libre(None)
+
+    def deconnecter(self, fini):
+        self.fermer(self.TUNNEL, lambda erreur: fini(erreur) if erreur
+                    else self.fermer(self.GARDE, fini))
 
 
 # ================================================================ Interface
@@ -570,6 +626,7 @@ class Fenetre(Adw.ApplicationWindow):
     def _menu(self):
         menu = Gio.Menu()
         menu.append("Actualiser les serveurs", "win.actualiser")
+        menu.append("Couper Internet si le VPN s'arrête", "win.coupe-circuit")
         maj = Gio.Menu()
         maj.append("Chercher une mise à jour", "win.maj")
         maj.append("Mises à jour automatiques", "win.maj-auto")
@@ -582,17 +639,24 @@ class Fenetre(Adw.ApplicationWindow):
             a = Gio.SimpleAction.new(nom, None)
             a.connect("activate", lambda _a, _p, f=action: f())
             self.add_action(a)
-        auto = Gio.SimpleAction.new_stateful("maj-auto", None,
-                                             GLib.Variant("b", bool(self.etat["maj_auto"])))
+        for nom, cle, suite in (("maj-auto", "maj_auto", None),
+                                ("coupe-circuit", "coupe_circuit", self._coupe_circuit_change)):
+            a = Gio.SimpleAction.new_stateful(nom, None, GLib.Variant("b", bool(self.etat[cle])))
 
-        def change(action, valeur):
-            action.set_state(valeur)
-            self.etat["maj_auto"] = valeur.get_boolean()
-            self.sauver()
-        auto.connect("change-state", change)
-        self.add_action(auto)
+            def change(action, valeur, cle=cle, suite=suite):
+                action.set_state(valeur)
+                self.etat[cle] = valeur.get_boolean()
+                self.sauver()
+                if suite:
+                    suite()
+            a.connect("change-state", change)
+            self.add_action(a)
         return Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, primary=True,
                               tooltip_text="Menu")
+
+    def _coupe_circuit_change(self):
+        if self.connecte():
+            self.dire("Pris en compte à la prochaine connexion.")
 
     def sauver(self):
         try:
@@ -750,14 +814,13 @@ class Fenetre(Adw.ApplicationWindow):
         return self.reseau is not None and self.reseau.connecte()
 
     def dessiner_etat(self):
-        s = self.etat["serveur"]
+        s, style = self.etat["serveur"], ""
         pays = PAYS.get(s["code"], s["ville"]) if s else ""
         self.gros.set_sensitive(not self.occupe and self.reseau is not None)
         self.liste.set_sensitive(not self.occupe)
         if self.occupe:
-            icone, titre, detail, texte, style, couleur = (
-                "network-vpn-acquiring-symbolic", "Un instant…", self.occupe, "Patiente",
-                "", "dim-label")
+            icone, titre, couleur = "network-vpn-acquiring-symbolic", "Un instant…", "dim-label"
+            detail, texte = self.occupe, "Patiente"
         elif self.connecte():
             lieu = f"{pays}, {s['ville']} ({s['nom']})" if s else "AirVPN"
             if self.ip and self.ip.get("airvpn") is True:
@@ -770,6 +833,10 @@ class Fenetre(Adw.ApplicationWindow):
                 icone, titre, couleur = "network-vpn-symbolic", "Connecté", "dim-label"
                 detail = f"{lieu}\nVérification en cours…"
             texte, style = "Déconnecter", "destructive-action"
+        elif self.reseau is not None and self.reseau.bloque():
+            icone, titre, couleur = "dialog-warning-symbolic", "Internet bloqué", "warning"
+            detail = "Le VPN s'est arrêté, rien ne sort sans lui.\nChoisis un pays, ou débloque."
+            texte = "Débloquer Internet"
         elif not self.appareil_pc():
             icone, titre, couleur = "network-vpn-disabled-symbolic", "Bienvenue", "dim-label"
             detail = ("Ajoute le fichier .conf créé sur AirVPN pour ce PC.\n"
@@ -787,7 +854,7 @@ class Fenetre(Adw.ApplicationWindow):
         self.gros.set_css_classes([c for c in ("pill", style) if c])
 
     def basculer(self):
-        if self.connecte():
+        if self.connecte() or self.reseau.bloque():
             self.occuper("Déconnexion…")
             self.reseau.deconnecter(self.action_finie)
         elif not self.appareil_pc():
@@ -821,7 +888,7 @@ class Fenetre(Adw.ApplicationWindow):
                     self.sauver()
                 self.action_finie(erreur)
             try:
-                self.reseau.connecter(champs, serveur, fini)
+                self.reseau.connecter(champs, serveur, self.etat["coupe_circuit"], fini)
             except Erreur as e:
                 self.action_finie(str(e))
         en_fond(lambda: Trousseau.lire(pc["id"]), cle_lue)
@@ -878,7 +945,7 @@ class Fenetre(Adw.ApplicationWindow):
 
         def suivant(erreur=None):
             if noms and not erreur:
-                self.reseau.deconnecter(suivant, noms.pop())
+                self.reseau.fermer(noms.pop(), suivant)
             else:
                 self.action_finie(erreur)
         suivant()

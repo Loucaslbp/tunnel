@@ -29,11 +29,8 @@ def ok(condition, texte):
     if not condition:
         for c in ("ip -br addr", "ip rule", "ip -6 rule", "nmcli device", "cat /etc/resolv.conf",
                   "ip netns exec net nft list ruleset", "wg show",
-                  "ip netns exec srvA wg show", "ip netns exec srvA ip addr",
-                  "ip netns exec srvA ip route", "ip netns exec net ip route",
-                  "ip netns exec srvA ss -tulnp", "ip route get 203.0.113.1 mark 0xcbd4",
-                  "sysctl net.ipv4.conf.all.rp_filter net.ipv4.conf.wan0.rp_filter "
-                  "net.ipv4.conf.all.src_valid_mark", "nstat -az | grep -iE 'filter|InErr'",
+                  "ip netns exec srvA wg show", "ip route show table all",
+                  "resolvectl status", "tail -15 /tmp/resolved.log",
                   "tail -40 /tmp/nm.log"):
             print(f"--- {c}\n{subprocess.run(c, shell=True, capture_output=True, text=True).stdout}")
         sys.exit(1)
@@ -90,9 +87,17 @@ for i, nom in enumerate("AB", 1):
     ip -n srv{nom} link set wg0 up mtu 1320; ip -n srv{nom} route add 10.150.1.2/32 dev wg0
     """)
     subprocess.Popen(["ip", "netns", "exec", f"srv{nom}", sys.executable, "-c", f"""
-import socketserver
+import socketserver, threading
 class R(socketserver.BaseRequestHandler):
     def handle(self): self.request.sendall(b"{nom}")
+class Dns(socketserver.BaseRequestHandler):  # répond 10.128.0.1 à toute question
+    def handle(self):
+        q, s = self.request
+        fin = q.index(0, 12) + 5
+        a = q[fin - 4:fin - 2] == bytes([0, 1])
+        r = bytes([192, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 10, 128, 0, 1]) if a else b""
+        s.sendto(q[:2] + bytes([129, 128, 0, 1, 0, a, 0, 0, 0, 0]) + q[12:fin] + r, self.client_address)
+threading.Thread(target=socketserver.UDPServer(("10.128.0.1", 53), Dns).serve_forever).start()
 socketserver.ThreadingTCPServer.allow_reuse_address = True
 socketserver.ThreadingTCPServer(("10.128.0.1", 80), R).serve_forever()"""])
 (WG / "psk").unlink()
@@ -104,6 +109,7 @@ table inet sonde {
   chain c { type filter hook prerouting priority -300;
     iifname "pc" ip daddr { 203.0.113.1, 203.0.113.2 } udp dport 1637 accept
     iifname "pc" meta l4proto ipv6-icmp accept
+    iifname "pc" ip daddr 198.51.100.1 meta l4proto icmp accept
     iifname "pc" counter name fuites drop
   }
 }""")
@@ -148,13 +154,20 @@ def bavarder(stop):
 
 # ---------------------------------------------------------------- NetworkManager
 
+# Comme sur un vrai Fedora : systemd-resolved gère les DNS. Arch : /etc/resolv.conf direct.
+RESOLVED = Path("/usr/lib/systemd/systemd-resolved")
+DNS = "systemd-resolved" if Path("/etc/fedora-release").exists() else "default"
+subprocess.run("pkill NetworkManager; sleep 1", shell=True)
+sh("pgrep dbus-daemon || (mkdir -p /run/dbus; dbus-daemon --system --fork)")
+if DNS == "systemd-resolved":
+    sh("mkdir -p /run/systemd/resolve; chown systemd-resolve: /run/systemd/resolve")
+    subprocess.Popen(f"{RESOLVED} >/tmp/resolved.log 2>&1", shell=True)
+    time.sleep(1)
+    Path("/etc/resolv.conf").write_text("nameserver 127.0.0.53\n")
 Path("/etc/NetworkManager/conf.d").mkdir(parents=True, exist_ok=True)
 Path("/etc/NetworkManager/conf.d/essai.conf").write_text(
-    "[main]\nplugins=keyfile\nauth-polkit=false\ndns=default\nrc-manager=file\n[device-essai]\n"
+    f"[main]\nplugins=keyfile\nauth-polkit=false\ndns={DNS}\nrc-manager=file\n[device-essai]\n"
     "match-device=interface-name:wan0,interface-name:eth0\nmanaged=0\n")
-Path("/run/dbus").mkdir(parents=True, exist_ok=True)
-subprocess.run("pkill NetworkManager; sleep 1", shell=True)
-sh("pgrep dbus-daemon || dbus-daemon --system --fork")
 subprocess.Popen("NetworkManager --debug --log-level=INFO >/tmp/nm.log 2>&1", shell=True)
 for _ in range(50):
     if subprocess.run("nmcli general status", shell=True, capture_output=True).returncode == 0:
@@ -185,26 +198,24 @@ ok(fuites() > 50, f"sans VPN, la sonde voit bien le trafic ({fuites()} paquets)"
 
 champs = T.lire_conf(CONF)
 print("Connexion au serveur A", flush=True)
-faire(reseau.connecter, champs, A)
+faire(reseau.connecter, champs, A, False)
 ok(attendre_serveur("A", 15) is not None, "le serveur A répond dans le tunnel")
 ok(reseau.connecte(), "l'app se voit connectée")
 sh("ip netns exec net nft reset counter inet sonde fuites")
 for cible in ("8.8.8.8", "-6 2001:4860:4860::8888"):
     famille, ip = ("-6", cible.split()[1]) if " " in cible else ("-4", cible)
     ok("tunnel-airvpn" in sh(f"ip {famille} route get {ip}"), f"{ip} passe par le tunnel")
-dns = [l.split()[1] for l in Path("/etc/resolv.conf").read_text().splitlines()
-       if l.startswith("nameserver")]
-ok(dns and set(dns) <= {"10.128.0.1", "fd7d:76ee:e68f:a993::1"}, f"DNS du VPN seulement : {dns}")
+ok(sh("getent ahostsv4 essai.exemple").startswith("10.128.0.1"), "les noms sont résolus par le VPN")
 time.sleep(1)
 ok(fuites() == 0, "aucune fuite, IPv4 et IPv6")
 
 print("Changement de serveur, de A vers B", flush=True)
-interface = sh("cat /sys/class/net/tunnel-airvpn/ifindex")
-faire(reseau.connecter, champs, B)
-duree = attendre_serveur("B", 25)
-ok(duree is not None, f"le serveur B répond ({duree or 0:.1f} s)")
-ok(sh("cat /sys/class/net/tunnel-airvpn/ifindex") == interface, "l'interface n'est jamais tombée")
+debut = time.monotonic()
+faire(reseau.connecter, champs, B, False)
+ok(attendre_serveur("B", 15) is not None,
+   f"le serveur B répond ({time.monotonic() - debut:.1f} s en tout)")
 ok(fuites() == 0, "aucune fuite pendant le changement")
+ok(not Path("/sys/class/net/tunnel-garde").exists(), "la garde s'est retirée")
 
 print("Panne du serveur B", flush=True)
 sh("ip -n srvB link set eth0 down")
@@ -220,17 +231,37 @@ print("Déconnexion", flush=True)
 faire(reseau.deconnecter)
 time.sleep(1)
 ok(not Path("/sys/class/net/tunnel-airvpn").exists(), "l'interface a disparu")
-ok(T.Reseau.NOM not in sh("nmcli -g NAME connection show"), "le profil a disparu")
+ok(T.Reseau.TUNNEL not in sh("nmcli -g NAME connection show"), "le profil a disparu")
 ok(fuites() > 0, "le trafic normal a repris")
 ok(not subprocess.run(["grep", "-rlF", PC_PRIVEE, "/run"], capture_output=True, text=True).stdout,
    "aucune clé ne traîne en mémoire partagée")
 
 print("Config sans IPv6", flush=True)
-faire(reseau.connecter, T.lire_conf(CONF.replace(f", {V6}", "")), A)
+faire(reseau.connecter, T.lire_conf(CONF.replace(f", {V6}", "")), A, False)
 sh("ip netns exec net nft reset counter inet sonde fuites")
 time.sleep(1)
 ok(attendre_serveur("A", 15) is not None and fuites() == 0, "IPv6 bloqué au lieu de fuir")
 faire(reseau.deconnecter)
+
+print("Coupe-circuit", flush=True)
+faire(reseau.connecter, champs, A, True)
+sh("ip netns exec net nft reset counter inet sonde fuites")
+ok(attendre_serveur("A", 5) is not None, "connecté, avec la garde en place")
+sh(f"nmcli connection down '{T.Reseau.TUNNEL}'")  # comme depuis les réglages de GNOME
+time.sleep(2)
+GLib.timeout_add(500, boucle.quit)
+boucle.run()
+ok(reseau.bloque() and not reseau.connecte(), "l'app voit qu'Internet est bloqué")
+ok(fuites() == 0, "VPN arrêté de l'extérieur : aucune fuite")
+ok(subprocess.run("getent ahostsv4 essai.exemple", shell=True, capture_output=True).returncode != 0
+   and fuites() == 0, "les questions DNS ne sortent pas non plus")
+sh("ping -c1 -W2 198.51.100.1")
+ok(True, "le réseau local reste joignable")
+faire(reseau.connecter, champs, B, True)
+ok(attendre_serveur("B", 5) is not None and fuites() == 0, "reconnexion depuis l'état bloqué")
+faire(reseau.deconnecter)
+time.sleep(1)
+ok(fuites() > 0 and not Path("/sys/class/net/tunnel-garde").exists(), "Internet débloqué")
 stop.set()
 
 subprocess.run("pkill NetworkManager; ip netns pids srvA | xargs -r kill; "
