@@ -91,7 +91,7 @@ AirVPN additionne l'envoi et la réception dans ses chiffres. Tunnel affiche la 
 profites vraiment. Un serveur qui ne répond pas est évité pendant 10 minutes.
 
 **Changer de serveur s'il sature** (menu sur Linux, Réglages sur Android) vérifie ton serveur toutes
-les 15 minutes, même app fermée. Tunnel n'en change que s'il est saturé, en panne ou retiré, et si un
+les 15 minutes, même app fermée. Sur Android, rien ne tourne quand l'écran est éteint. Tunnel n'en change que s'il est saturé, en panne ou retiré, et si un
 autre fait au moins deux fois mieux : chaque changement coupe les connexions en cours. Il laisse finir
 les gros téléchargements (plus de 20 Mbit/s), et reste dans le pays si tu en as choisi un à la main.
 

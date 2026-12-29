@@ -7,6 +7,7 @@ Où sont les secrets :
 - pendant la connexion, NetworkManager les garde en mémoire vive, jamais sur le disque.
 """
 import base64
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -23,6 +24,7 @@ import time
 import unicodedata
 import urllib.request
 import uuid
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -348,9 +350,14 @@ class Trousseau:
 # ================================================================ Serveurs AirVPN
 
 def api(service, delai=10):
-    req = urllib.request.Request(f"{API}{service}/?format=json", headers={"User-Agent": "Tunnel"})
+    req = urllib.request.Request(f"{API}{service}/?format=json",
+                                 headers={"User-Agent": "Tunnel", "Accept-Encoding": "gzip"})
     with urllib.request.urlopen(req, timeout=delai) as r:
-        return json.loads(r.read(8 * 1024 * 1024))
+        flux = gzip.GzipFile(fileobj=r) if r.headers.get("Content-Encoding") == "gzip" else r
+        try:
+            return json.loads(flux.read(8 * 1024 * 1024))
+        except (EOFError, zlib.error) as e:
+            raise OSError("réponse coupée") from e
 
 
 def trier_serveurs(brut):

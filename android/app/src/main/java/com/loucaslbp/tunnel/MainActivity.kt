@@ -560,7 +560,7 @@ private fun FeuilleReglages(
             ) { changeMieux(!mieux) }
             ligne(
                 "Changer de serveur s'il sature",
-                "Vérifie toutes les 15 minutes, et reste dans le pays si tu en as choisi un",
+                "Vérifie toutes les 15 minutes, écran allumé. Reste dans le pays si tu en as choisi un.",
                 { Switch(veille, ::changeVeille, Modifier.semantics { contentDescription = "Changer de serveur s'il sature" }) }
             ) { changeVeille(!veille) }
             ligne("Actualiser les serveurs", action = actualiser)

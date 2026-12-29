@@ -1,6 +1,8 @@
 """Tests sans réseau : python3 -m unittest discover linux/tests"""
 import base64
+import gzip
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -270,6 +272,20 @@ class Configs(unittest.TestCase):
             with self.assertRaisesRegex(tunnel.Erreur, "systemd"):
                 tunnel.regler_veille(True)
             self.assertEqual(list(tunnel.MINUTEUR.parent.iterdir()), [])
+
+    def test_reponses_compressees(self):
+        serre = gzip.compress(b'{"ip": "203.0.113.42"}')
+
+        def repondre(corps, codage):
+            r = io.BytesIO(corps)
+            r.headers = {"Content-Encoding": codage}
+            return mock.patch.object(tunnel.urllib.request, "urlopen", lambda *_, **__: r)
+        for corps, codage in ((serre, "gzip"), (gzip.decompress(serre), None)):
+            with repondre(corps, codage):
+                self.assertEqual(tunnel.api("whatismyip")["ip"], "203.0.113.42")
+        for abimee in (serre[:-12], b"<html>", serre[:12] + b"xx" + serre[14:]):
+            with repondre(abimee, "gzip"), self.assertRaises((OSError, ValueError)):
+                tunnel.api("whatismyip")
 
     def test_allumage(self):
         with tempfile.TemporaryDirectory() as d, \

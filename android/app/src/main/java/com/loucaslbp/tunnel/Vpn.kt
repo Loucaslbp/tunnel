@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import com.wireguard.android.backend.BackendException
@@ -76,10 +77,14 @@ object Vpn : Tunnel {
                 automate = scope.launch { connecterAuMieux() }
             }
         }
-        // Ce compte à rebours s'arrête quand le téléphone dort : rien ne le réveille pour ça.
+        // Rien quand l'écran est éteint. Et ces petites attentes ne réveillent jamais le téléphone.
+        val ecran = context.getSystemService(PowerManager::class.java)
         scope.launch {
+            var derniere = SystemClock.elapsedRealtime()
             while (true) {
-                delay(VEILLE)
+                delay(30_000)
+                if (SystemClock.elapsedRealtime() - derniere < VEILLE || !ecran.isInteractive) continue
+                derniere = SystemClock.elapsedRealtime()
                 if (reglages.veille && etat.value.connecte && etat.value.occupe == null) {
                     val tache = launch { veiller() }
                     automate = tache

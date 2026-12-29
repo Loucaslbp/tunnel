@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Vérifie que le vrai site d'AirVPN répond comme l'app s'y attend. Informatif, sans compte."""
+import gzip
 import json
 import re
 import socket
@@ -8,9 +9,12 @@ import urllib.request
 
 def lire(service):
     req = urllib.request.Request(f"https://airvpn.org/api/{service}/?format=json",
-                                 headers={"User-Agent": "Tunnel"})
+                                 headers={"User-Agent": "Tunnel", "Accept-Encoding": "gzip"})
     with urllib.request.urlopen(req, timeout=20) as r:
-        return json.load(r)
+        brut = r.read()
+    clair = gzip.decompress(brut) if r.headers.get("Content-Encoding") == "gzip" else brut
+    print(f"{service} : {len(brut) / 1000:.1f} Ko reçus, {len(clair) / 1000:.1f} Ko une fois ouverts")
+    return json.loads(clair)
 
 
 serveurs = lire("status")["servers"]
