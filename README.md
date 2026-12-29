@@ -16,6 +16,8 @@ app claire, et prépare aussi les configs de tes autres machines (NAS, télépho
 Il te faut un abonnement [AirVPN](https://airvpn.org). Tunnel est un projet indépendant, sans lien
 avec AirVPN.
 
+<p align="center"><img src="docs/android.png" width="520" alt="Tunnel sur Android : écran d'accueil, puis connecté en Suisse"></p>
+
 ## Installer
 
 ### Fedora
@@ -37,7 +39,8 @@ Sous KDE, garde KWallet activé : c'est lui qui protège tes clés.
 
 Ouvre [tunnel.apk](https://github.com/Loucaslbp/tunnel/releases/latest/download/tunnel.apk) sur le
 téléphone. Android demande d'autoriser l'installation depuis ton navigateur, c'est normal hors du
-Play Store.
+Play Store. En 2027, Google ajoute des étapes pour les apps dont l'auteur n'est pas enregistré chez
+lui ([détails](https://developer.android.com/developer-verification)).
 
 ## Premiers pas
 

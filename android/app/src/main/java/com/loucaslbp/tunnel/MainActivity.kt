@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -128,6 +129,12 @@ fun Ecran(activite: MainActivity) {
     var alerte by remember { mutableStateOf<String?>(null) }
     var chiffre by remember { mutableStateOf<String?>(null) }
 
+    // Une mise à jour prête s'affiche tout en haut : on y remonte si on n'en était pas loin.
+    val defilement = rememberLazyListState()
+    LaunchedEffect(maj is EtatMaj.Prete) {
+        if (maj is EtatMaj.Prete && defilement.firstVisibleItemIndex <= 1) defilement.scrollToItem(0)
+    }
+
     fun dire(texte: String) = portee.launch { messages.showSnackbar(texte) }
 
     LaunchedEffect(lectures) {
@@ -217,7 +224,7 @@ fun Ecran(activite: MainActivity) {
         val mot = simple(recherche.trim())
         val visibles = pays.filter { mot in it.mots }
             .sortedWith(compareBy({ it.code !in favoris }, { simple(it.nom) }))
-        LazyColumn(contentPadding = marges, modifier = Modifier.fillMaxWidth()) {
+        LazyColumn(Modifier.fillMaxWidth(), defilement, marges) {
             (maj as? EtatMaj.Prete)?.let { prete ->
                 item("maj") { CarteMaj(prete.version, etat.connecte) { installerMaj(activite) } }
             }
