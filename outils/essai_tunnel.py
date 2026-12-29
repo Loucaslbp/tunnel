@@ -18,7 +18,7 @@ from gi.repository import GLib  # noqa: E402
 
 
 def sh(commande, entree=None):
-    r = subprocess.run(commande, shell=True, input=entree, capture_output=True, text=True)
+    r = subprocess.run("set -e\n" + commande, shell=True, input=entree, capture_output=True, text=True)
     if r.returncode:
         sys.exit(f"ÉCHEC : {commande}\n{r.stdout}{r.stderr}")
     return r.stdout.strip()
