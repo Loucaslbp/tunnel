@@ -519,10 +519,10 @@ class Reseau:
                 and not ac.get_id().startswith((self.ACCES, self.TOUT))]
 
     def deja_sur(self, reseaux):
-        """Le Wi-Fi ou le câble est-il déjà dans un de ces réseaux ? Renvoie lequel, ou None."""
+        """Le PC est-il déjà dans un de ces réseaux, hors tunnels ? Renvoie lequel, ou None."""
         cibles = [r for r in map(ipaddress.ip_network, reseaux) if r.version == 4]
         for d in self.client.get_devices():
-            if d.get_device_type() in (NM.DeviceType.ETHERNET, NM.DeviceType.WIFI):
+            if d.get_iface() not in (self.INTERFACE, self.INTERFACE_PERSO, self.INTERFACE_GARDE):
                 ip4 = d.get_ip4_config()
                 for a in ip4.get_addresses() if ip4 else []:
                     for r in cibles:
