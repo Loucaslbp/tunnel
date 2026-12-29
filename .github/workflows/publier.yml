@@ -43,15 +43,6 @@ jobs:
           version="$(cat VERSION).$GITHUB_RUN_NUMBER"
           docker run --rm --privileged -v "$PWD:/depot" -w /depot ${{ matrix.image }} \
             bash -c "command -v bash >/dev/null; outils/paquet.sh $version"
-      - name: Captures (temporaire)
-        if: always()
-        run: |
-          sudo apt-get install -y -qq webp >/dev/null 2>&1
-          sudo chmod -R a+rX sortie
-          for f in sortie/*.png; do
-            cwebp -quiet -q 82 -resize 480 0 "$f" -o /tmp/c.webp || continue
-            echo "@@$(basename "$f")"; base64 -w 200 /tmp/c.webp; echo "@@fin"
-          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
@@ -86,15 +77,6 @@ jobs:
         run: |
           sudo apt-get install -y -qq wireguard-tools >/dev/null
           outils/essai_android.sh "$GITHUB_RUN_NUMBER"
-      - name: Captures (temporaire)
-        if: always()
-        run: |
-          sudo apt-get install -y -qq webp >/dev/null 2>&1
-          sudo chmod -R a+rX sortie
-          for f in sortie/*.png; do
-            cwebp -quiet -q 82 -resize 480 0 "$f" -o /tmp/c.webp || continue
-            echo "@@$(basename "$f")"; base64 -w 200 /tmp/c.webp; echo "@@fin"
-          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
