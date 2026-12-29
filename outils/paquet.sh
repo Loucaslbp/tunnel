@@ -12,7 +12,11 @@ if command -v dnf >/dev/null; then
         --define "version_app $version" linux/tunnel.spec
     cp /tmp/rpm/RPMS/noarch/*.rpm sortie/tunnel-fedora.rpm
     echo "::group::Installation du paquet"
-    dnf install -y ./sortie/tunnel-fedora.rpm
+    # Depuis une adresse web, comme dans le README
+    python3 -m http.server 8000 --bind 127.0.0.1 --directory sortie >/dev/null 2>&1 &
+    sleep 1
+    dnf install -y http://127.0.0.1:8000/tunnel-fedora.rpm
+    kill %1
     # Outils du banc d'essai, absents du paquet
     dnf install -y -q wireguard-tools nftables iproute procps-ng util-linux dbus-daemon \
         gnome-keyring xorg-x11-server-Xvfb ImageMagick openssl systemd-resolved iputils >/dev/null
