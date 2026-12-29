@@ -1,0 +1,24 @@
+name: Etude
+on:
+  push:
+    branches: [etude]
+permissions:
+  contents: read
+jobs:
+  mesures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - run: |
+          cat > r.py <<'P'
+          import json,time,urllib.request
+          def lire():
+              r=urllib.request.Request("https://airvpn.org/api/status/?format=json",headers={"User-Agent":"Tunnel"})
+              return json.load(urllib.request.urlopen(r,timeout=20))["servers"]
+          for t in range(5):
+              if t: time.sleep(90)
+              for s in lire():
+                  if t==0: print("S",s["public_name"],s["country_code"],s["location"].replace(" ","_").replace(",",""),s["continent"],s["bw"],s["bw_max"],s["users"],s["currentload"],s["health"],sep="|")
+                  else: print("T"+str(t),s["public_name"],s["bw"],s["users"],sep="|")
+          P
+          python3 r.py
