@@ -122,8 +122,13 @@ subprocess.Popen(["ip", "netns", "exec", "box", sys.executable,
 # Les serveurs A et B donnent accès au reste d'Internet, comme de vrais serveurs VPN.
 for nom in "AB":
     sh(f"ip netns exec srv{nom} sysctl -qw net.ipv4.ip_forward=1")
-    sh(f"ip netns exec srv{nom} nft -f -", """table ip sortie { chain p {
-        type nat hook postrouting priority 100; oifname "eth0" masquerade } }""")
+    sh(f"ip netns exec srv{nom} nft -f -", """
+table ip sortie {
+  chain p {
+    type nat hook postrouting priority 100;
+    oifname "eth0" masquerade
+  }
+}""")
 (WG / "box").unlink()
 (WG / "psk").unlink()
 (WG / "srv").unlink()
