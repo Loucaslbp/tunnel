@@ -6,8 +6,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Sur la machine hôte de l'émulateur. Seule la version « release » parle au vrai GitHub.
+// Sur la machine hôte de l'émulateur. Seule la version « release » parle aux vrais sites.
 val fauxGitHub = "\"http://10.0.2.2:8137\""
+val fauxAirVpn = "\"http://10.0.2.2:8138/api\""
 
 android {
     namespace = "com.loucaslbp.tunnel"
@@ -22,6 +23,7 @@ android {
         versionName = findProperty("versionName") as String? ?: "0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "DEPOT", "\"https://github.com/Loucaslbp/tunnel/releases\"")
+        buildConfigField("String", "AIRVPN", "\"https://airvpn.org/api\"")
     }
 
     buildTypes {
@@ -39,8 +41,12 @@ android {
             proguardFile("proguard-essai.pro")
             testProguardFile("proguard-tests.pro")
             buildConfigField("String", "DEPOT", fauxGitHub)
+            buildConfigField("String", "AIRVPN", fauxAirVpn)
         }
-        debug { buildConfigField("String", "DEPOT", fauxGitHub) } // « version suivante » des essais
+        debug { // « version suivante » des essais
+            buildConfigField("String", "DEPOT", fauxGitHub)
+            buildConfigField("String", "AIRVPN", fauxAirVpn)
+        }
     }
     testBuildType = "essai"
     sourceSets.getByName("debug").res.srcDir("src/essai/res")

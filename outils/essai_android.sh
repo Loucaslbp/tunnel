@@ -23,6 +23,11 @@ sudo wg set wgessai listen-port 1637 private-key /etc/wireguard/srv peer "$(wg p
 sudo ip addr add 10.128.0.1/10 dev wgessai
 sudo ip link set wgessai up mtu 1320
 sudo python3 outils/faux_serveur.py A &
+# Le faux airvpn.org répond à la même adresse en direct et dans le tunnel, où le ping est coupé :
+# un ping ne peut aboutir qu'en passant à côté du VPN.
+sudo ip addr add 10.0.2.2/32 dev wgessai
+sudo iptables -I INPUT -i wgessai -p icmp -j DROP
+python3 outils/faux_airvpn.py 8138 10.0.2.2 &
 conf="[Interface]
 Address = 10.150.1.2/32, fd7d:76ee:e68f:a993::2/128
 PrivateKey = $client

@@ -181,6 +181,33 @@ class Reglages(context: Context) {
         get() = p.getBoolean("reseauLocal", false)
         set(v) = p.edit { putBoolean("reseauLocal", v) }
 
+    var tri: Tri
+        get() = Tri.entries.find { it.name == p.getString("tri", null) } ?: Tri.CONSEIL
+        set(v) = p.edit { putString("tri", v.name) }
+
+    /** Derniers pings mesurés, par ville. */
+    var pings: Map<String, Int>
+        get() = try {
+            JSONObject(p.getString("pings", null) ?: "{}").let { j -> j.keys().asSequence().associateWith(j::getInt) }
+        } catch (_: JSONException) {
+            emptyMap()
+        }
+        set(v) = p.edit {
+            putString("pings", JSONObject(v).toString())
+            putLong("pingsHeure", System.currentTimeMillis())
+        }
+    val pingsRecents get() = System.currentTimeMillis() - p.getLong("pingsHeure", 0) in 0..3_600_000
+
+    /** Au démarrage du téléphone : le meilleur serveur, ou le dernier utilisé. */
+    var meilleurAuDemarrage: Boolean
+        get() = p.getBoolean("meilleurAuDemarrage", true)
+        set(v) = p.edit { putBoolean("meilleurAuDemarrage", v) }
+
+    /** Numéro du démarrage du téléphone lors de la dernière connexion. */
+    var allumage: Int
+        get() = p.getInt("allumage", -1)
+        set(v) = p.edit { putInt("allumage", v) }
+
     var majAuto: Boolean
         get() = p.getBoolean("majAuto", true)
         set(v) = p.edit { putBoolean("majAuto", v) }

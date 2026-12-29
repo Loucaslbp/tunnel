@@ -2,6 +2,13 @@ package com.loucaslbp.tunnel
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.VpnService
+import android.os.SystemClock
+import android.provider.Settings
 import com.wireguard.android.backend.BackendException
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
@@ -9,12 +16,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 
 class Appli : Application() {
     override fun onCreate() {
@@ -39,16 +50,63 @@ object Vpn : Tunnel {
     private val interne = MutableStateFlow(Etat())
     private lateinit var moteur: GoBackend
     private lateinit var reglages: Reglages
+    private lateinit var app: Context
     private var verification: Job? = null
+    private var automate: Job? = null // choisit le serveur au démarrage du téléphone
+    private val echecs = ConcurrentHashMap<String, Long>() // serveur sans réponse : heure de l'échec
     val etat = interne.asStateFlow()
 
     fun demarrer(context: Context) {
+        app = context.applicationContext
         reglages = Reglages(context)
         moteur = GoBackend(context)
         interne.update { it.copy(serveur = reglages.serveur) }
-        // « VPN permanent » d'Android : il relance le tunnel au démarrage du téléphone.
-        GoBackend.setAlwaysOnCallback { reglages.serveur?.let { connecter(it) } }
+        // « VPN permanent » d'Android : il ouvre le tunnel au démarrage du téléphone, et le rouvre
+        // après une mise à jour. On ne change de serveur que dans le premier cas.
+        GoBackend.setAlwaysOnCallback {
+            val reprise = reglages.allumage == numeroAllumage() || !reglages.meilleurAuDemarrage
+            if (reprise) {
+                reglages.serveur?.let { connecter(it) }
+            } else {
+                automate = scope.launch { connecterAuMieux() }
+            }
+        }
     }
+
+    private fun numeroAllumage() = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, 0)
+
+    /**
+     * Se protège tout de suite avec les derniers chiffres connus. Une fois en ligne, les rafraîchit,
+     * et change de serveur s'il ne répond pas ou s'il est devenu bien moins bon que le meilleur.
+     */
+    private suspend fun connecterAuMieux() {
+        var pays = AirVpn.connus(app)
+        var pings = reglages.pings
+        repeat(4) {
+            val meilleur = recommande(pays, pings, evites()) ?: reglages.serveur ?: return
+            val actuel = pays.flatMap { it.serveurs }.find { it.nom == etat.value.serveur?.nom }
+            if (etat.value.ip != null && actuel != null &&
+                note(actuel, pings[actuel.lieu]) <= 2 * note(meilleur, pings[meilleur.lieu])
+            ) return
+            ouvrir(meilleur).join()
+            verification?.join()
+            if (!etat.value.verifie) return // déconnecté entre-temps
+            if (etat.value.ip != null) {
+                pays = AirVpn.pays(app).first
+                pings = Pings.actualiser(app, pays)
+            }
+        }
+    }
+
+    /** Les serveurs restés sans réponse depuis moins de 10 minutes. */
+    fun evites(): Set<String> {
+        val limite = SystemClock.elapsedRealtime() - 600_000
+        echecs.values.removeAll { it < limite }
+        return echecs.keys.toSet()
+    }
+
+    /** Fait passer une prise réseau à côté du tunnel. Android ne l'accorde qu'à l'app du VPN. */
+    fun horsTunnel(prise: Int) = VpnService().protect(prise)
 
     override fun getName() = "airvpn"
 
@@ -57,13 +115,19 @@ object Vpn : Tunnel {
         interne.update { it.copy(connecte = newState == Tunnel.State.UP, ip = null, verifie = false) }
     }
 
-    fun connecter(serveur: Serveur) = scope.launch {
+    fun connecter(serveur: Serveur): Job {
+        automate?.cancel() // un choix fait à la main l'emporte
+        return ouvrir(serveur)
+    }
+
+    private fun ouvrir(serveur: Serveur) = scope.launch {
         verrou.withLock {
             interne.update { it.copy(occupe = "Connexion à ${serveur.ville}…", erreur = null) }
             val erreur = try {
                 val conf = reglages.conf ?: throw Erreur("Ajoute d'abord ta config AirVPN.")
                 moteur.setState(this@Vpn, Tunnel.State.UP, Configs.pour(conf, serveur.ip, reglages.reseauLocal))
                 reglages.serveur = serveur
+                reglages.allumage = numeroAllumage()
                 interne.update { it.copy(serveur = serveur) }
                 null
             } catch (e: Erreur) {
@@ -83,6 +147,7 @@ object Vpn : Tunnel {
     }
 
     fun deconnecter() = scope.launch {
+        automate?.cancel()
         verrou.withLock {
             interne.update { it.copy(occupe = "Déconnexion…", erreur = null) }
             val erreur = runCatching { moteur.setState(this@Vpn, Tunnel.State.DOWN, null) }.exceptionOrNull()
@@ -94,13 +159,30 @@ object Vpn : Tunnel {
         if (!interne.value.connecte) return
         verification?.cancel()
         verification = scope.launch {
+            enLigne().first() // au démarrage du téléphone, le réseau arrive après nous
             val ip = AirVpn.ipVisible()
+            if (ip == null) etat.value.serveur?.let { echecs[it.nom] = SystemClock.elapsedRealtime() }
             interne.update { if (it.connecte) it.copy(ip = ip, verifie = true) else it }
         }
     }
 
+    /** Émet dès qu'il y a du Wi-Fi ou du réseau mobile sous le VPN. */
+    private fun enLigne() = callbackFlow {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val ecoute = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                trySend(network)
+            }
+        }
+        // Sauf mention contraire, une demande exclut les VPN.
+        val demande = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        cm.registerNetworkCallback(demande.build(), ecoute)
+        awaitClose { cm.unregisterNetworkCallback(ecoute) }
+    }
+
     fun erreurLue() = interne.update { it.copy(erreur = null) }
 
-    /** Vrai si Android bloque Internet sans VPN. Connu seulement quand le tunnel tourne. */
-    fun blocageActif() = runCatching { interne.value.connecte && moteur.isLockdownEnabled }.getOrDefault(false)
+    /** Réglages d'Android : VPN permanent, et blocage d'Internet sans VPN. Connus tunnel ouvert. */
+    fun permanent() = runCatching { interne.value.connecte && moteur.isAlwaysOn }.getOrDefault(false)
+    fun blocage() = runCatching { interne.value.connecte && moteur.isLockdownEnabled }.getOrDefault(false)
 }

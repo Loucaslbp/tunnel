@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,6 +15,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +40,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.ListItem
@@ -58,6 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -124,6 +128,12 @@ fun Ecran(activite: MainActivity) {
     var favoris by remember { mutableStateOf(reglages.favoris) }
     var pays by remember { mutableStateOf(emptyList<Pays>()) }
     var lectures by remember { mutableIntStateOf(0) }
+    var lueA by remember { mutableLongStateOf(0L) }
+    var tri by remember { mutableStateOf(reglages.tri) }
+    var pings by remember { mutableStateOf(reglages.pings) }
+    var mesure by remember { mutableStateOf(false) }
+    var forcer by remember { mutableStateOf(false) } // remesurer même si c'est récent
+    var explique by rememberSaveable { mutableStateOf(false) }
     var recherche by rememberSaveable { mutableStateOf("") }
     var montreReglages by rememberSaveable { mutableStateOf(false) }
     var alerte by remember { mutableStateOf<String?>(null) }
@@ -139,8 +149,32 @@ fun Ecran(activite: MainActivity) {
 
     LaunchedEffect(lectures) {
         val (liste, aJour) = AirVpn.pays(activite)
+        lueA = SystemClock.elapsedRealtime()
         if (liste.isNotEmpty()) pays = liste
         if (!aJour) dire("airvpn.org ne répond pas : liste des serveurs pas à jour.")
+        mesure = true
+        pings = Pings.actualiser(activite, pays, forcer)
+        mesure = false
+        if (forcer && pings.isEmpty()) dire(
+            if (Pings.possible(activite)) "Aucune réponse au ping : ton réseau le bloque peut-être."
+            else "Un autre VPN est ouvert : le ping serait faux."
+        )
+        forcer = false
+    }
+    LifecycleResumeEffect(Unit) {
+        // Les charges changent vite : on les relit au bout de 5 minutes.
+        if (lueA > 0 && SystemClock.elapsedRealtime() - lueA > 300_000) lectures++
+        // Le réseau est peut-être revenu depuis la dernière vérification.
+        Vpn.etat.value.let { if (it.connecte && it.verifie && it.ip == null) Vpn.verifier() }
+        onPauseOrDispose { }
+    }
+    fun trier(choix: Tri) {
+        tri = choix
+        reglages.tri = choix
+        if ((choix == Tri.PING || choix == Tri.CONSEIL) && pings.isEmpty() && !mesure) {
+            forcer = true
+            lectures++
+        }
     }
     LaunchedEffect(etat.erreur) {
         etat.erreur?.let { alerte = it; Vpn.erreurLue() }
@@ -222,16 +256,36 @@ fun Ecran(activite: MainActivity) {
         snackbarHost = { SnackbarHost(messages) }
     ) { marges ->
         val mot = simple(recherche.trim())
-        val visibles = pays.filter { mot in it.mots }
-            .sortedWith(compareBy({ it.code !in favoris }, { simple(it.nom) }))
+        val evites = remember(etat, pays) { Vpn.evites() }
+        fun meilleur(p: Pays) = p.meilleur(tri, pings, evites)
+        fun detail(p: Pays, s: Serveur): String {
+            val n = p.serveurs.size
+            val nombre = "$n serveur${if (n > 1) "s" else ""}"
+            val ping = pings[s.lieu]?.let { "$it ms" } ?: if (mesure) "mesure du ping…" else "ping inconnu"
+            return when (tri) {
+                Tri.CONSEIL -> "${s.ville}, $ping, ${ecrireDebit(s.libre)}"
+                Tri.DEBIT -> "$nombre, ${ecrireDebit(s.libre)} libres"
+                Tri.PING -> "$nombre, $ping"
+                Tri.CHARGE, Tri.NOM -> "$nombre, ${s.charge} % de charge"
+            }
+        }
+        val visibles = remember(pays, mot, favoris, tri, pings, evites) {
+            pays.filter { mot in it.mots }.sortedWith(
+                compareBy(
+                    { it.code !in favoris },
+                    { if (tri == Tri.NOM) 0.0 else rang(meilleur(it), tri, pings) },
+                    { simple(it.nom) })
+            )
+        }
+        val enAvant = remember(pays, tri, pings, evites) { conseille(pays, tri, pings, evites) }
         LazyColumn(Modifier.fillMaxWidth(), defilement, marges) {
             (maj as? EtatMaj.Prete)?.let { prete ->
                 item("maj") { CarteMaj(prete.version, etat.connecte) { installerMaj(activite) } }
             }
             item("etat") {
-                val meilleur = etat.serveur?.let { s -> pays.find { it.code == s.code }?.meilleur ?: s }
-                    ?: pays.filter { it.europe }.minByOrNull { it.meilleur.charge }?.meilleur
-                Etat(etat, conf, meilleur, ::aller, ::scanner, ::choisirFichier)
+                val propose = etat.serveur?.let { s -> pays.find { it.code == s.code }?.let(::meilleur) ?: s }
+                    ?: enAvant?.let(::meilleur)
+                Etat(etat, conf, propose, ::aller, ::scanner, ::choisirFichier)
             }
             if (conf != null) {
                 item("recherche") {
@@ -242,22 +296,31 @@ fun Ecran(activite: MainActivity) {
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
                     )
                 }
-                if (mot.isEmpty()) pays.filter { it.europe }.minByOrNull { it.meilleur.charge }?.let { p ->
-                    item("rapide") {
-                        Ligne("⚡", "Le moins chargé en Europe", "${p.nom}, ${p.meilleur.charge} % de charge",
-                            etat.occupe == null, { aller(p.meilleur) })
+                item("tri") {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                        Arrangement.spacedBy(8.dp)
+                    ) {
+                        Tri.entries.forEach { t -> FilterChip(t == tri, { trier(t) }, { Text(t.titre) }) }
+                    }
+                }
+                if (mot.isEmpty() && enAvant != null) item("en-avant") {
+                    val s = meilleur(enAvant)
+                    Ligne("⚡", tri.enAvant, "${enAvant.nom}, ${detail(enAvant, s)}", etat.occupe == null, { aller(s) }) {
+                        TextButton(onClick = { explique = true }) { Text("Pourquoi ?") }
                     }
                 }
                 items(visibles, key = { it.code }) { p ->
-                    val n = p.serveurs.size
+                    val s = meilleur(p)
                     val ici = etat.connecte && etat.serveur?.code == p.code
                     val favori = p.code in favoris
                     Ligne(
-                        drapeau(p.code), p.nom,
-                        "$n serveur${if (n > 1) "s" else ""}, ${p.meilleur.charge} % de charge" +
-                            if (ici) ", connecté" else "",
-                        etat.occupe == null, { aller(p.meilleur) }, ici
+                        drapeau(p.code), p.nom, detail(p, s) + if (ici) ", connecté" else "",
+                        etat.occupe == null, { aller(s) }, ici
                     ) {
+                        if (tri == Tri.CONSEIL) qualite(s, pings[s.lieu])?.let {
+                            Text(it.texte, color = it.couleur(), style = MaterialTheme.typography.labelLarge)
+                        }
                         IconToggleButton(favori, {
                             favoris = if (it) favoris + p.code else favoris - p.code
                             reglages.favoris = favoris
@@ -278,7 +341,7 @@ fun Ecran(activite: MainActivity) {
     if (montreReglages) FeuilleReglages(
         reglages, etat, conf != null,
         fermer = { montreReglages = false },
-        actualiser = { montreReglages = false; lectures++ },
+        actualiser = { montreReglages = false; forcer = true; lectures++ },
         chercherMaj = { montreReglages = false; Maj.chercher(activite, demande = true) },
         scanner = { montreReglages = false; scanner() },
         fichier = { montreReglages = false; choisirFichier() },
@@ -288,6 +351,12 @@ fun Ecran(activite: MainActivity) {
             reglages.conf = null
             conf = null
         }
+    )
+    if (explique) AlertDialog(
+        onDismissRequest = { explique = false },
+        title = { Text("Comment le meilleur serveur est choisi") },
+        text = { Text(EXPLICATION, Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = { TextButton(onClick = { explique = false }) { Text("OK") } }
     )
     alerte?.let { texte ->
         AlertDialog(
@@ -306,6 +375,29 @@ fun Ecran(activite: MainActivity) {
                 }
             }
         }
+    }
+}
+
+private const val EXPLICATION =
+    "Tunnel estime le temps qu'il faudrait pour charger une page lourde (25 Mo) à travers chaque serveur, " +
+        "puis classe du plus rapide au plus lent.\n\n" +
+        "La distance : chaque échange fait l'aller-retour jusqu'au serveur. Plus il est loin, plus tout " +
+        "ralentit. C'est le ping.\n\n" +
+        "La place libre : un serveur saturé partage son débit entre tous. Le plus proche n'est donc pas " +
+        "toujours le meilleur.\n\n" +
+        "Au-delà de 1 Gbit/s libre, en avoir encore plus n'apporte rien à une connexion normale : à ce " +
+        "stade, c'est le plus proche qui gagne.\n\n" +
+        "Un serveur qui ne répond pas est évité pendant 10 minutes.\n\n" +
+        "Le ping est mesuré à côté du VPN, sans le couper : à travers lui, il serait faux. Ces quelques " +
+        "paquets vides ne vont qu'aux serveurs d'AirVPN."
+
+@Composable
+private fun Qualite.couleur(): Color {
+    val sombre = isSystemInDarkTheme()
+    return when (this) {
+        Qualite.EXCELLENT, Qualite.BON -> if (sombre) Color(0xFF7FDBA9) else Color(0xFF1B6E46)
+        Qualite.MOYEN -> if (sombre) Color(0xFFFFB77C) else Color(0xFF8F4700)
+        Qualite.SATURE, Qualite.LOIN -> MaterialTheme.colorScheme.error
     }
 }
 
@@ -387,7 +479,7 @@ private fun Ligne(
         headlineContent = { Text(titre) },
         supportingContent = { Text(detail) },
         leadingContent = { Text(icone, fontSize = 26.sp, modifier = Modifier.clearAndSetSemantics {}) },
-        trailingContent = fin,
+        trailingContent = { Row(verticalAlignment = Alignment.CenterVertically) { fin() } },
         colors = if (choisie) ListItemDefaults.colors(MaterialTheme.colorScheme.secondaryContainer)
         else ListItemDefaults.colors(),
         modifier = Modifier.clickable(enabled = actif, onClick = action)
@@ -403,11 +495,16 @@ private fun FeuilleReglages(
     val contexte = LocalContext.current
     var local by remember { mutableStateOf(reglages.reseauLocal) }
     var auto by remember { mutableStateOf(reglages.majAuto) }
+    var mieux by remember { mutableStateOf(reglages.meilleurAuDemarrage) }
     var confirme by remember { mutableStateOf(false) }
+    var permanent by remember { mutableStateOf(false) }
     var blocage by remember { mutableStateOf(false) }
     val portee = rememberCoroutineScope()
     LifecycleResumeEffect(etat.connecte) {
-        portee.launch { blocage = withContext(Dispatchers.IO) { Vpn.blocageActif() } }
+        portee.launch {
+            permanent = withContext(Dispatchers.IO) { Vpn.permanent() }
+            blocage = withContext(Dispatchers.IO) { Vpn.blocage() }
+        }
         onPauseOrDispose { }
     }
 
@@ -426,6 +523,10 @@ private fun FeuilleReglages(
                 reglages.reseauLocal = v
                 if (etat.connecte) etat.serveur?.let { Vpn.connecter(it) }
             }
+            fun changeMieux(v: Boolean) {
+                mieux = v
+                reglages.meilleurAuDemarrage = v
+            }
             fun changeAuto(v: Boolean) {
                 auto = v
                 reglages.majAuto = v
@@ -435,10 +536,18 @@ private fun FeuilleReglages(
                 { Switch(local, ::changeLocal, Modifier.semantics { contentDescription = "Accès au réseau local" }) }
             ) { changeLocal(!local) }
             ligne(
-                "Couper Internet sans VPN",
-                if (blocage) "Activé dans Android"
-                else "Dans Android, touche la roue à côté de Tunnel, puis active « VPN permanent » et le blocage"
+                "Démarrer avec le téléphone",
+                when {
+                    blocage -> "Activé dans Android, et Internet est coupé sans VPN"
+                    permanent -> "Activé dans Android. Le blocage, dans le même écran, coupe Internet sans VPN."
+                    else -> "Dans Android, touche la roue à côté de Tunnel, puis active « VPN permanent ». " +
+                        "Le blocage, juste dessous, coupe Internet sans VPN."
+                }
             ) { ouvrir(contexte, Intent(Settings.ACTION_VPN_SETTINGS)) }
+            ligne(
+                "Meilleur serveur au démarrage", "Sinon, Tunnel reprend le dernier utilisé",
+                { Switch(mieux, ::changeMieux, Modifier.semantics { contentDescription = "Meilleur serveur au démarrage" }) }
+            ) { changeMieux(!mieux) }
             ligne("Actualiser les serveurs", action = actualiser)
             ligne(
                 "Mises à jour automatiques", null,

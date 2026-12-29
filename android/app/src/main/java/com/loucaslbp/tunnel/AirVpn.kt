@@ -14,15 +14,20 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.text.Normalizer
 
-data class Serveur(val nom: String, val ville: String, val ip: String, val charge: Int, val code: String) {
+data class Serveur(
+    val nom: String, val ville: String, val ip: String, val charge: Int, val code: String,
+    val libre: Int = 0 // débit qu'un utilisateur peut encore y trouver, en Mbit/s
+) {
     val pays get() = NOMS[code] ?: ville
 
     fun json(): JSONObject = JSONObject()
         .put("nom", nom).put("ville", ville).put("ip", ip).put("charge", charge).put("code", code)
+        .put("libre", libre)
 
     companion object {
         fun lire(j: JSONObject) = Serveur(
-            j.getString("nom"), j.getString("ville"), j.getString("ip"), j.getInt("charge"), j.getString("code")
+            j.getString("nom"), j.getString("ville"), j.getString("ip"), j.getInt("charge"),
+            j.getString("code"), j.optInt("libre")
         )
     }
 }
@@ -30,7 +35,6 @@ data class Serveur(val nom: String, val ville: String, val ip: String, val charg
 data class Pays(
     val code: String, val nom: String, val en: String, val europe: Boolean, val serveurs: List<Serveur>
 ) {
-    val meilleur get() = serveurs.first()
     val mots = simple("$nom $en ${serveurs.joinToString(" ") { it.ville }}")
 }
 
@@ -79,7 +83,7 @@ fun telechargerTexte(url: String, maxi: Long, delai: Int = 15_000) =
     ByteArrayOutputStream().also { telecharger(url, maxi, it, delai) }.toString("UTF-8")
 
 object AirVpn {
-    private const val API = "https://airvpn.org/api"
+    private const val API = BuildConfig.AIRVPN
     private val IPV4 = Regex("""\d{1,3}(\.\d{1,3}){3}""")
 
     /** Serveurs en bon état groupés par pays, le moins chargé en premier. */
@@ -93,7 +97,11 @@ object AirVpn {
             if (s.optString("health") != "ok" || !code.matches(Regex("[a-z]{2}")) || !ip.matches(IPV4)) null
             else {
                 noms[code] = s.optString("country_name") to (s.optString("continent") == "Europe")
-                Serveur(s.optString("public_name"), s.optString("location"), ip, s.optInt("currentload"), code)
+                Serveur(
+                    s.optString("public_name"), s.optString("location"), ip, s.optInt("currentload"), code,
+                    // AirVPN additionne l'envoi et la réception : on ne profite que de la moitié.
+                    (s.optInt("bw_max") - s.optInt("bw")).coerceAtLeast(0) / 2
+                )
             }
         }
         return serveurs.groupBy { it.code }.map { (code, groupe) ->
@@ -102,9 +110,15 @@ object AirVpn {
         }
     }
 
+    private fun memoire(context: Context) = File(context.cacheDir, "serveurs.json")
+
+    /** La dernière liste reçue, sans passer par Internet. */
+    fun connus(context: Context): List<Pays> =
+        runCatching { trier(memoire(context).readText()) }.getOrDefault(emptyList())
+
     /** Renvoie la liste et si elle est à jour, avec la dernière connue si le site ne répond pas. */
     suspend fun pays(context: Context): Pair<List<Pays>, Boolean> = withContext(Dispatchers.IO) {
-        val memoire = File(context.cacheDir, "serveurs.json")
+        val memoire = memoire(context)
         try {
             val brut = telechargerTexte("$API/status/?format=json", 8L shl 20)
             val pays = trier(brut)
@@ -113,7 +127,7 @@ object AirVpn {
             pays to true
         } catch (e: Exception) {
             if (e !is IOException && e !is JSONException) throw e
-            runCatching { trier(memoire.readText()) }.getOrDefault(emptyList()) to false
+            connus(context) to false
         }
     }
 

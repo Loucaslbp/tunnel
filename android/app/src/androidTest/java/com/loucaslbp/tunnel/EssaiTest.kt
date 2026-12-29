@@ -8,6 +8,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -33,8 +34,8 @@ class EssaiTest {
     )
     private val hote = Serveur("Essai", "Zurich", "10.0.2.2", 31, "ch")
 
-    private fun attendre(quoi: String, condition: () -> Boolean) {
-        repeat(150) {
+    private fun attendre(quoi: String, secondes: Int = 15, condition: () -> Boolean) {
+        repeat(secondes * 10) {
             if (condition()) return
             Thread.sleep(100)
         }
@@ -50,6 +51,10 @@ class EssaiTest {
     } catch (_: java.io.IOException) {
         null
     }
+
+    /** Un ping comme un autre, sans contourner le VPN. */
+    private fun pingOrdinaire() =
+        ProcessBuilder("/system/bin/ping", "-c", "1", "-W", "2", "10.0.2.2").start().waitFor() == 0
 
     private fun photo(nom: String) {
         Thread.sleep(1500)
@@ -108,6 +113,64 @@ class EssaiTest {
         }
     }
 
+    /** Mêmes cas que linux/tests/test_tunnel.py. */
+    @Test
+    fun classement() {
+        val bruxelles = Serveur("Mebsuta", "Brussels", "192.0.2.1", 96, "be", 31)
+        val londres = Serveur("Baiduri", "London", "192.0.2.2", 36, "gb", 6391)
+        val riga = Serveur("Hunor", "Riga", "192.0.2.3", 14, "lv", 8555)
+        val pings = mapOf("be/Brussels" to 14, "gb/London" to 19, "lv/Riga" to 47)
+        fun ordre(tri: Tri) = listOf(bruxelles, riga, londres).sortedBy { rang(it, tri, pings) }.map { it.nom }
+        assertEquals(listOf("Baiduri", "Hunor", "Mebsuta"), ordre(Tri.CONSEIL))
+        assertEquals("Hunor", ordre(Tri.DEBIT).first())
+        assertEquals("Hunor", ordre(Tri.CHARGE).first())
+        assertEquals("Mebsuta", ordre(Tri.PING).first())
+        assertEquals(Qualite.EXCELLENT, qualite(londres, 19))
+        assertEquals(Qualite.SATURE, qualite(bruxelles, 14))
+        assertEquals(Qualite.LOIN, qualite(londres, 235))
+        assertNull(qualite(londres, null))
+        val pays = Pays("gb", "Royaume-Uni", "United Kingdom", true, listOf(londres, londres.copy(nom = "Autre", libre = 300)))
+        assertEquals("Autre", pays.meilleur(Tri.CONSEIL, pings, setOf("Baiduri")).nom)
+        assertEquals("Baiduri", pays.meilleur(Tri.CONSEIL, pings, setOf("Baiduri", "Autre")).nom)
+        assertEquals("6,4 Gbit/s", ecrireDebit(londres.libre))
+        assertEquals(londres, Serveur.lire(londres.json()))
+    }
+
+    /**
+     * « VPN permanent » : au démarrage du téléphone, Android réveille le service de l'app.
+     * Le serveur recommandé est en panne : l'app doit passer au suivant toute seule.
+     */
+    @Test
+    fun meilleurServeurAuDemarrage() {
+        telephone.executeShellCommand("appops set ${app.packageName} ACTIVATE_VPN allow")
+        fun reveiller() = app.startService(Intent("android.net.VpnService").setPackage(app.packageName))
+        val reglages = Reglages(app)
+        reglages.conf = Configs.lire(conf)
+        reglages.reseauLocal = false
+        reglages.serveur = hote
+        reglages.meilleurAuDemarrage = true
+        reglages.allumage = -1
+        val (pays, aJour) = runBlocking { AirVpn.pays(app) }
+        assertTrue("liste reçue", aJour && pays.size > 10)
+        reglages.pings = pays.flatMap { it.serveurs }.associate { it.lieu to 60 } + ("nl/Amsterdam" to 17)
+        assertEquals("Vindemiatrix", recommande(pays, reglages.pings)?.nom)
+        val suivant = recommande(pays, reglages.pings, setOf("Vindemiatrix"))!!
+
+        reveiller()
+        attendre("passage au serveur suivant", 90) { Vpn.etat.value.ip == "203.0.113.42" }
+        assertTrue("le serveur en panne est évité", "Vindemiatrix" in Vpn.evites())
+        assertEquals(suivant.nom, Vpn.etat.value.serveur?.nom)
+
+        // Réveillé sans redémarrage, après une mise à jour par exemple : on garde le serveur en cours.
+        reglages.serveur = hote
+        reveiller()
+        attendre("reprise du dernier serveur") {
+            Vpn.etat.value.serveur?.nom == hote.nom && Vpn.etat.value.ip != null
+        }
+        Vpn.deconnecter()
+        attendre("déconnexion") { !Vpn.etat.value.connecte && Vpn.etat.value.occupe == null }
+    }
+
     @Test
     fun tunnelComplet() {
         telephone.executeShellCommand("appops set ${app.packageName} ACTIVATE_VPN allow")
@@ -116,12 +179,18 @@ class EssaiTest {
         reglages.reseauLocal = false
         assertNull("sans VPN, le serveur privé est injoignable", joindre("10.128.0.1", 80))
         assertEquals("ouvert", joindre("10.0.2.2", 8137))
+        assertTrue("sans VPN, un ping passe", pingOrdinaire())
 
         Vpn.connecter(hote)
         attendre("connexion") { Vpn.etat.value.connecte && Vpn.etat.value.occupe == null }
         attendre("réponse dans le tunnel") { joindre("10.128.0.1", 80) == "A" }
         assertEquals("10.128.0.1", InetAddress.getByName("essai.exemple").hostAddress)
         assertNull("rien ne contourne le tunnel", joindre("10.0.2.2", 8137))
+        attendre("l'app se voit protégée") { Vpn.etat.value.ip == "203.0.113.42" }
+        assertFalse("un ping ordinaire non plus", pingOrdinaire())
+        val pings = runBlocking { Pings.mesurer(mapOf("direct" to "10.0.2.2", "mort" to "192.0.2.1")) }
+        assertEquals("ping mesuré à côté du tunnel, sans le couper", setOf("direct"), pings.keys)
+        assertTrue("$pings", pings.getValue("direct") in 0..500 && Vpn.etat.value.ip != null)
 
         reglages.reseauLocal = true
         Vpn.connecter(hote)
@@ -147,10 +216,38 @@ class EssaiTest {
         photo("1-bienvenue")
 
         reglages.conf = Configs.lire(conf)
-        reglages.favoris = setOf("ch", "nl")
+        reglages.favoris = setOf("ch")
+        reglages.tri = Tri.CONSEIL
+        reglages.serveur = null
+        reglages.pings = mapOf(
+            "be/Brussels" to 14, "nl/Amsterdam" to 17, "nl/Alblasserdam" to 17, "gb/London" to 19,
+            "ch/Zurich" to 21, "de/Frankfurt" to 21, "es/Barcelona" to 24, "at/Vienna" to 29,
+            "cz/Prague" to 31, "se/Stockholm" to 44, "no/Oslo" to 46, "lv/Riga" to 47,
+            "ca/Toronto" to 88, "us/Los Angeles" to 140, "jp/Tokyo" to 235
+        )
         ouvrirApp()
-        assertTrue("les vrais serveurs s'affichent", telephone.wait(Until.hasObject(By.text("Suisse")), 30_000))
+        fun voir(texte: String) =
+            assertTrue("« $texte » s'affiche", telephone.wait(Until.hasObject(By.text(texte)), 30_000) == true)
+        voir("Recommandé pour toi")
         photo("2-pays")
+        telephone.findObject(By.text("Pourquoi ?")).click()
+        voir("Comment le meilleur serveur est choisi")
+        photo("2b-pourquoi")
+        telephone.findObject(By.text("OK")).click()
+        voir("Ping")
+        telephone.findObject(By.text("Ping")).click()
+        voir("Le plus proche")
+        assertEquals(Tri.PING, Reglages(app).tri)
+        photo("2c-ping")
+        telephone.findObject(By.text("Recommandé")).click()
+        voir("Recommandé pour toi")
+        telephone.swipe(360, 1200, 360, 700, 150) // lent, pour que la liste s'arrête avec le doigt
+        voir("Suisse")
+        photo("2d-liste")
+        telephone.executeShellCommand("cmd uimode night yes")
+        photo("2e-nuit")
+        telephone.executeShellCommand("cmd uimode night no")
+        ouvrirApp()
 
         // État « Protégé » simulé : le serveur d'essai n'est pas chez AirVPN.
         val champ = Vpn::class.java.getDeclaredField("interne").apply { isAccessible = true }

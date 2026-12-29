@@ -11,7 +11,7 @@ app claire, et prépare aussi les configs de tes autres machines (NAS, télépho
 - **Le meilleur serveur est choisi pour toi**, selon la distance et la place libre
   ([comment](#comment-le-meilleur-serveur-est-choisi)). Tu peux aussi trier par débit, charge ou ping.
 - **Tes propres serveurs** : l'accès à ta maison par ta Freebox, en même temps qu'AirVPN (Linux).
-- **Connexion à l'allumage du PC**, si tu l'actives dans le menu (Linux).
+- **Connexion à l'allumage**, du PC comme du téléphone, si tu l'actives.
 - **Tes autres machines** : bloc Docker prêt pour Gluetun, QR code pour le téléphone, fichier
   `.conf`, ou fichier protégé par mot de passe pour un ami.
 - **Se met à jour tout seul** à l'ouverture.
@@ -72,13 +72,14 @@ coupent la connexion l'une l'autre.
 
 ## Comment le meilleur serveur est choisi
 
-Sur Linux, le tri **Recommandé** estime le temps nécessaire pour charger une page lourde (25 Mo) à
-travers chaque serveur, et classe du plus rapide au plus lent :
+Le tri **Recommandé**, sur Linux comme sur Android, estime le temps nécessaire pour charger une page
+lourde (25 Mo) à travers chaque serveur, et classe du plus rapide au plus lent :
 
 > 20 allers-retours (le ping) + 25 Mo ÷ débit libre, plafonné à 1 Gbit/s
 
 - **La distance.** Chaque échange fait l'aller-retour jusqu'au serveur : plus le ping est haut, plus
-  tout ralentit. Il est mesuré depuis ta connexion, un serveur par ville, VPN coupé.
+  tout ralentit. Il est mesuré depuis ta connexion, un serveur par ville, une fois par heure au plus.
+  La mesure passe à côté du VPN sans le couper : à travers lui, elle serait fausse.
 - **La place libre.** Un serveur saturé partage son débit entre tous. Un soir de décembre 2026, 121
   serveurs AirVPN sur 250 dépassaient 90 % de charge. La Belgique, toute proche de la France, avait
   31 Mbit/s libres sur son meilleur serveur, contre 6 400 à Londres.
@@ -92,7 +93,8 @@ profites vraiment. Un serveur qui ne répond pas est évité pendant 10 minutes.
 
 **Ce qui sort de ta machine.** L'app contacte AirVPN (liste des serveurs, ping, vérification que tu
 passes bien par eux) et `github.com` (mises à jour). Pas de compte, pas de pistage, pas de serveur
-à nous.
+à nous. Une fois connecté, seul le ping passe à côté du VPN : trois petits paquets vides par ville,
+vers les serveurs d'AirVPN et personne d'autre.
 
 **Tes clés.** Sur Linux, elles sont dans le trousseau chiffré du système. Pendant la connexion,
 NetworkManager les garde en mémoire vive, jamais sur le disque. Sur Android, elles sont chiffrées
@@ -105,8 +107,9 @@ rien ne sort en clair. Sur Linux, tout est bloqué pendant un changement de pays
   depuis les réglages du bureau. Le réseau local reste joignable.
 - *Se connecter à l'allumage du PC* agit une fois la session ouverte : les toutes premières secondes
   ne passent pas encore par le VPN.
-- Sur Android, c'est le système qui s'en charge : **Réglages > Couper Internet sans VPN** ouvre le
-  bon écran. Active-le pour ne rien laisser passer pendant un changement de pays.
+- Sur Android, c'est le système qui s'en charge : **Réglages > Démarrer avec le téléphone** ouvre le
+  bon écran. *VPN permanent* connecte dès l'allumage, au serveur recommandé. *Bloquer les connexions
+  sans VPN* ne laisse rien passer pendant un changement de pays.
 
 **Les mises à jour.** Chaque version est signée. Sur Linux, la signature est revérifiée à chaque
 ouverture, et une version modifiée sur le disque n'est jamais lancée. Une version qui plante deux
