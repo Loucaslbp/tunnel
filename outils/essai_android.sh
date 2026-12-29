@@ -49,12 +49,15 @@ ls -l /dev/kvm
 image="system-images;android-36;google_apis;x86_64"
 (yes || true) | sdkmanager --install "$image" emulator platform-tools >/dev/null
 echo no | avdmanager create avd -n essai -k "$image" -d pixel_6 --force
+# Écran plus petit : le dessin se fait sans carte graphique
+printf '%s\n' hw.lcd.width=720 hw.lcd.height=1560 hw.lcd.density=320 \
+    >> "$ANDROID_AVD_HOME/essai.avd/config.ini"
 # Place pour la mémoire du téléphone virtuel (7 Go) : on retire des outils inutiles ici
 df -h "$HOME" | tail -1
 sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
     /usr/share/swift "$ANDROID_HOME/ndk"
 df -h "$HOME" | tail -1
-emulator -avd essai -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -cores 4 -memory 4096 \
+emulator -avd essai -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -cores "$(nproc)" -memory 4096 \
     >"$tmp/emulateur.log" 2>&1 &
 emulateur=$!
 sleep 10
