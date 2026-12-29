@@ -68,8 +68,11 @@ ip -n net addr add 198.51.100.1/24 dev pc; ip -n net -6 addr add 2001:db8:1::1/6
 ip -n net link set pc up; ip -n net link set lo up
 ip netns exec net sysctl -qw net.ipv4.ip_forward=1
 """)
-Path("/tmp/psk").write_text(PARTAGEE)
-Path("/tmp/srv").write_text(SRV_PRIVEE)
+# AppArmor, sur la machine de GitHub, n'autorise wg à lire que ce dossier.
+WG = Path("/etc/wireguard")
+WG.mkdir(parents=True, exist_ok=True)
+(WG / "psk").write_text(PARTAGEE)
+(WG / "srv").write_text(SRV_PRIVEE)
 for i, nom in enumerate("AB", 1):
     sh(f"""
     ip netns add srv{nom}
@@ -80,8 +83,8 @@ for i, nom in enumerate("AB", 1):
     ip -n srv{nom} link set eth0 up; ip -n srv{nom} route add default via 10.9.{i}.1
     ip -n srv{nom} addr add 203.0.113.{i}/32 dev lo
     ip -n srv{nom} link add wg0 type wireguard
-    ip netns exec srv{nom} wg set wg0 listen-port 1637 private-key /tmp/srv \
-        peer {PC_PUBLIQUE} preshared-key /tmp/psk allowed-ips {V4},{V6}
+    ip netns exec srv{nom} wg set wg0 listen-port 1637 private-key /etc/wireguard/srv \
+        peer {PC_PUBLIQUE} preshared-key /etc/wireguard/psk allowed-ips {V4},{V6}
     ip -n srv{nom} addr add 10.128.0.1/10 dev wg0
     ip -n srv{nom} -6 addr add fd7d:76ee:e68f:a993::1/64 dev wg0 nodad
     ip -n srv{nom} link set wg0 up mtu 1320; ip -n srv{nom} route add 10.150.1.2/32 dev wg0
@@ -92,6 +95,8 @@ class R(socketserver.BaseRequestHandler):
     def handle(self): self.request.sendall(b"{nom}")
 socketserver.ThreadingTCPServer.allow_reuse_address = True
 socketserver.ThreadingTCPServer(("10.128.0.1", 80), R).serve_forever()"""])
+(WG / "psk").unlink()
+(WG / "srv").unlink()
 # La sonde : tout paquet du PC autre que WireGuard vers A ou B (et que la découverte de voisins)
 sh("ip netns exec net nft -f -", """
 table inet sonde {
