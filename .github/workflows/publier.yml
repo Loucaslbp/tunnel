@@ -109,9 +109,18 @@ jobs:
             echo "::notice::Pas de release : lance d'abord outils/creer-cles.sh sur ton PC."
           fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: steps.cles.outputs.pretes == 'oui'
         with:
           path: construit
+      - name: Répéter la signature avec des clés jetables, sans rien publier
+        if: steps.cles.outputs.pretes != 'oui'
+        run: |
+          CLE_MAJ=$(openssl genpkey -algorithm ed25519)
+          openssl pkey -pubout -out linux/cle-maj.pem <<<"$CLE_MAJ"
+          openssl req -x509 -newkey rsa:4096 -sha256 -noenc -days 2 -subj "/CN=Essai" \
+            -keyout "$RUNNER_TEMP/apk.pem" -out android/certificat.pem 2>/dev/null
+          CLE_APK=$(cat "$RUNNER_TEMP/apk.pem")
+          export CLE_MAJ CLE_APK
+          outils/preparer_release.sh "$(cat VERSION).$GITHUB_RUN_NUMBER" "$GITHUB_RUN_NUMBER"
       - name: Signer
         if: steps.cles.outputs.pretes == 'oui'
         env:
