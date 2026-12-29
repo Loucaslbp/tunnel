@@ -8,15 +8,23 @@ import sys
 import threading
 
 
+def par_le_tunnel(client):
+    """Ne répond qu'à l'adresse du client dans le tunnel, pas à qui passerait à côté."""
+    return client[0].startswith("10.150.")
+
+
 class Nom(socketserver.BaseRequestHandler):
     def handle(self):
-        self.request.sendall(sys.argv[1].encode())
+        if par_le_tunnel(self.client_address):
+            self.request.sendall(sys.argv[1].encode())
 
 
 class Dns(socketserver.BaseRequestHandler):
     """Répond 10.128.0.1 à toute question de type A, et rien aux autres."""
 
     def handle(self):
+        if not par_le_tunnel(self.client_address):
+            return
         question, prise = self.request
         fin = question.index(0, 12) + 5
         type_a = question[fin - 4:fin - 2] == bytes([0, 1])

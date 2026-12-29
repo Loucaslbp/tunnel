@@ -16,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -44,7 +45,7 @@ class EssaiTest {
         Socket().use {
             it.connect(InetSocketAddress(ip, port), 2000)
             it.soTimeout = 2000
-            if (port == 80) String(it.getInputStream().readNBytes(1)) else "ouvert"
+            if (port == 80) String(it.getInputStream().readNBytes(1)).ifEmpty { null } else "ouvert"
         }
     } catch (_: java.io.IOException) {
         null
@@ -52,7 +53,7 @@ class EssaiTest {
 
     private fun photo(nom: String) {
         Thread.sleep(1500)
-        telephone.takeScreenshot(File(app.getExternalFilesDir(null), "$nom.png"))
+        telephone.executeShellCommand("screencap -p /sdcard/Download/tunnel-$nom.png")
     }
 
     private fun ouvrirApp() {
@@ -60,7 +61,13 @@ class EssaiTest {
             Intent(app, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         )
-        assertTrue("l'app s'ouvre", telephone.wait(Until.hasObject(By.text("Réglages")), 20_000))
+        val ouverte = telephone.wait(Until.hasObject(By.text("Réglages")), 40_000) == true
+        if (!ouverte) {
+            photo("0-echec")
+            val vue = ByteArrayOutputStream().also(telephone::dumpWindowHierarchy).toString("UTF-8")
+            fail("l'app ne s'affiche pas : " + Regex("""(package|text)="([^"]+)"""").findAll(vue)
+                .map { it.groupValues[2] }.distinct().joinToString())
+        }
     }
 
     @Test

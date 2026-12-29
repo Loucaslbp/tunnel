@@ -81,7 +81,9 @@ adb install -r "$sorties/essai/app-essai.apk"
 adb install -r "$sorties/androidTest/essai/app-essai-androidTest.apk"
 adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" \
     $app.test/androidx.test.runner.AndroidJUnitRunner | tee "$tmp/tests.log"
-adb pull "/sdcard/Android/data/$app/files/." sortie/ >/dev/null || true
+for f in $(adb shell 'ls /sdcard/Download/tunnel-*.png' 2>/dev/null | tr -d '\r'); do
+    adb pull "$f" sortie/ >/dev/null
+done
 if ! grep -q '^OK (' "$tmp/tests.log"; then
     adb logcat -d | grep -E "AndroidRuntime|WireGuard|$app" | tail -60
     exit 1
