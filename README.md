@@ -20,7 +20,7 @@ app claire, et prépare aussi les configs de tes autres machines (NAS, télépho
 Il te faut un abonnement [AirVPN](https://airvpn.org). Tunnel est un projet indépendant, sans lien
 avec AirVPN.
 
-<p align="center"><img src="docs/android.png" width="520" alt="Tunnel sur Android : écran d'accueil, puis connecté en Suisse"></p>
+<p align="center"><img src="docs/android.png" width="520" alt="Tunnel sur Android : connecté en Suisse, puis le classement des pays"></p>
 
 ## Installer
 
