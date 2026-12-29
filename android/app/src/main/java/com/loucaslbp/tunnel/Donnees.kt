@@ -203,6 +203,16 @@ class Reglages(context: Context) {
         get() = p.getBoolean("meilleurAuDemarrage", true)
         set(v) = p.edit { putBoolean("meilleurAuDemarrage", v) }
 
+    /** Changer de serveur tout seul quand il sature. */
+    var veille: Boolean
+        get() = p.getBoolean("veille", false)
+        set(v) = p.edit { putBoolean("veille", v) }
+
+    /** Code du pays choisi à la main, ou null si l'app a choisi. Absent des anciennes versions. */
+    var voulu: String?
+        get() = (p.getString("voulu", null) ?: serveur?.code)?.ifEmpty { null }
+        set(v) = p.edit { putString("voulu", v.orEmpty()) }
+
     /** Numéro du démarrage du téléphone lors de la dernière connexion. */
     var allumage: Int
         get() = p.getInt("allumage", -1)

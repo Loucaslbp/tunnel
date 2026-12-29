@@ -132,7 +132,7 @@ class EssaiTest {
         val pays = Pays("gb", "Royaume-Uni", "United Kingdom", true, listOf(londres, londres.copy(nom = "Autre", libre = 300)))
         assertEquals("Autre", pays.meilleur(Tri.CONSEIL, pings, setOf("Baiduri")).nom)
         assertEquals("Baiduri", pays.meilleur(Tri.CONSEIL, pings, setOf("Baiduri", "Autre")).nom)
-        assertEquals("6,4 Gbit/s", ecrireDebit(londres.libre))
+        assertEquals("6,4\u00A0Gbit/\u2060s", ecrireDebit(londres.libre))
         assertEquals(londres, Serveur.lire(londres.json()))
     }
 
@@ -167,6 +167,35 @@ class EssaiTest {
         attendre("reprise du dernier serveur") {
             Vpn.etat.value.serveur?.nom == hote.nom && Vpn.etat.value.ip != null
         }
+        Vpn.deconnecter()
+        attendre("déconnexion") { !Vpn.etat.value.connecte && Vpn.etat.value.occupe == null }
+    }
+
+    /** Le serveur en cours sature : l'app en change, mais reste dans un pays choisi à la main. */
+    @Test
+    fun changeSiSature() {
+        telephone.executeShellCommand("appops set ${app.packageName} ACTIVATE_VPN allow")
+        val reglages = Reglages(app)
+        reglages.conf = Configs.lire(conf)
+        reglages.reseauLocal = false
+        val (pays, _) = runBlocking { AirVpn.pays(app) }
+        reglages.pings = pays.flatMap { it.serveurs }.associate { it.lieu to 60 } +
+            mapOf("be/Brussels" to 14, "gb/London" to 19)
+        val belge = pays.first { it.code == "be" }.serveurs.first()
+        assertEquals(Qualite.SATURE, qualite(belge, 14))
+        fun protegePar(nom: String) = Vpn.etat.value.run { serveur?.nom == nom && ip != null && occupe == null }
+
+        reglages.voulu = "be"
+        Vpn.connecter(belge)
+        attendre("connexion au serveur saturé") { protegePar(belge.nom) }
+        runBlocking { Vpn.veiller() }
+        assertTrue("toute la Belgique sature, on y reste : ${Vpn.etat.value}", protegePar(belge.nom))
+
+        reglages.voulu = null
+        runBlocking { Vpn.veiller() }
+        assertTrue("départ pour le meilleur serveur : ${Vpn.etat.value}", protegePar("Baiduri"))
+        runBlocking { Vpn.veiller() }
+        assertTrue("celui-là va bien, on y reste : ${Vpn.etat.value}", protegePar("Baiduri"))
         Vpn.deconnecter()
         attendre("déconnexion") { !Vpn.etat.value.connecte && Vpn.etat.value.occupe == null }
     }

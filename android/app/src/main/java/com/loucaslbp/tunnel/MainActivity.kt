@@ -261,7 +261,7 @@ fun Ecran(activite: MainActivity) {
         fun detail(p: Pays, s: Serveur): String {
             val n = p.serveurs.size
             val nombre = "$n serveur${if (n > 1) "s" else ""}"
-            val ping = pings[s.lieu]?.let { "$it ms" } ?: if (mesure) "mesure du ping…" else "ping inconnu"
+            val ping = pings[s.lieu]?.let { "$it\u00A0ms" } ?: if (mesure) "mesure du ping…" else "ping inconnu"
             return when (tri) {
                 Tri.CONSEIL -> "${s.ville}, $ping, ${ecrireDebit(s.libre)}"
                 Tri.DEBIT -> "$nombre, ${ecrireDebit(s.libre)} libres"
@@ -278,6 +278,10 @@ fun Ecran(activite: MainActivity) {
             )
         }
         val enAvant = remember(pays, tri, pings, evites) { conseille(pays, tri, pings, evites) }
+        fun choisir(s: Serveur, voulu: String?) {
+            reglages.voulu = voulu
+            aller(s)
+        }
         LazyColumn(Modifier.fillMaxWidth(), defilement, marges) {
             (maj as? EtatMaj.Prete)?.let { prete ->
                 item("maj") { CarteMaj(prete.version, etat.connecte) { installerMaj(activite) } }
@@ -285,7 +289,8 @@ fun Ecran(activite: MainActivity) {
             item("etat") {
                 val propose = etat.serveur?.let { s -> pays.find { it.code == s.code }?.let(::meilleur) ?: s }
                     ?: enAvant?.let(::meilleur)
-                Etat(etat, conf, propose, ::aller, ::scanner, ::choisirFichier)
+                Etat(etat, conf, propose, { if (etat.serveur == null) choisir(it, null) else aller(it) },
+                    ::scanner, ::choisirFichier)
             }
             if (conf != null) {
                 item("recherche") {
@@ -306,7 +311,7 @@ fun Ecran(activite: MainActivity) {
                 }
                 if (mot.isEmpty() && enAvant != null) item("en-avant") {
                     val s = meilleur(enAvant)
-                    Ligne("⚡", tri.enAvant, "${enAvant.nom}, ${detail(enAvant, s)}", etat.occupe == null, { aller(s) }) {
+                    Ligne("⚡", tri.enAvant, "${enAvant.nom}, ${detail(enAvant, s)}", etat.occupe == null, { choisir(s, null) }) {
                         TextButton(onClick = { explique = true }) { Text("Pourquoi ?") }
                     }
                 }
@@ -316,7 +321,7 @@ fun Ecran(activite: MainActivity) {
                     val favori = p.code in favoris
                     Ligne(
                         drapeau(p.code), p.nom, detail(p, s) + if (ici) ", connecté" else "",
-                        etat.occupe == null, { aller(s) }, ici
+                        etat.occupe == null, { choisir(s, p.code) }, ici
                     ) {
                         if (tri == Tri.CONSEIL) qualite(s, pings[s.lieu])?.let {
                             Text(it.texte, color = it.couleur(), style = MaterialTheme.typography.labelLarge)
@@ -496,6 +501,7 @@ private fun FeuilleReglages(
     var local by remember { mutableStateOf(reglages.reseauLocal) }
     var auto by remember { mutableStateOf(reglages.majAuto) }
     var mieux by remember { mutableStateOf(reglages.meilleurAuDemarrage) }
+    var veille by remember { mutableStateOf(reglages.veille) }
     var confirme by remember { mutableStateOf(false) }
     var permanent by remember { mutableStateOf(false) }
     var blocage by remember { mutableStateOf(false) }
@@ -527,6 +533,10 @@ private fun FeuilleReglages(
                 mieux = v
                 reglages.meilleurAuDemarrage = v
             }
+            fun changeVeille(v: Boolean) {
+                veille = v
+                reglages.veille = v
+            }
             fun changeAuto(v: Boolean) {
                 auto = v
                 reglages.majAuto = v
@@ -548,6 +558,11 @@ private fun FeuilleReglages(
                 "Meilleur serveur au démarrage", "Sinon, Tunnel reprend le dernier utilisé",
                 { Switch(mieux, ::changeMieux, Modifier.semantics { contentDescription = "Meilleur serveur au démarrage" }) }
             ) { changeMieux(!mieux) }
+            ligne(
+                "Changer de serveur s'il sature",
+                "Vérifie toutes les 15 minutes, et reste dans le pays si tu en as choisi un",
+                { Switch(veille, ::changeVeille, Modifier.semantics { contentDescription = "Changer de serveur s'il sature" }) }
+            ) { changeVeille(!veille) }
             ligne("Actualiser les serveurs", action = actualiser)
             ligne(
                 "Mises à jour automatiques", null,

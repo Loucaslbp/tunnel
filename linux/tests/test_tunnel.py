@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,9 @@ import lanceur  # noqa: E402
 import tunnel  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat  # noqa: E402
+
+REEL = subprocess.run  # certains tests le remplacent
+VERIFIER = shutil.which("systemd-analyze")
 
 PRIVEE = base64.b64encode(bytes([8] * 31 + [72])).decode()
 CONF = f"""[Interface]
@@ -125,6 +129,30 @@ class Classement(unittest.TestCase):
         self.assertEqual(tunnel.meilleur_serveur({"serveurs": [self.RIGA]}, "conseil", {},
                                                  {"Hunor"})["nom"], "Hunor")
 
+    def test_changer_si_sature(self):
+        autre_belge = {**self.BRUXELLES, "nom": "Diadema", "libre": 25}
+        pays = {"be": {"europe": True, "serveurs": [self.BRUXELLES, autre_belge]},
+                "gb": {"europe": True, "serveurs": [self.LONDRES]},
+                "lv": {"europe": True, "serveurs": [self.RIGA]},
+                "jp": {"europe": False, "serveurs": [{**self.LONDRES, "nom": "Artena", "code": "jp",
+                                                      "ville": "Tokyo", "libre": 9000}]}}
+
+        def vers(actuel, voulu=None, pings=self.PINGS, evites=()):
+            s = tunnel.remplacant(pays, actuel, voulu, pings, evites)
+            return s and s["nom"]
+        self.assertIsNone(vers(self.LONDRES), "tout va bien : on reste")
+        self.assertEqual(vers(self.BRUXELLES), "Baiduri", "saturé : le meilleur de tous")
+        self.assertEqual(vers(self.BRUXELLES, evites={"Baiduri"}), "Hunor")
+        self.assertIsNone(vers(self.BRUXELLES, "be"), "Belgique choisie, pas mieux sur place : on reste")
+        autre_belge["libre"] = 700
+        self.assertEqual(vers(self.BRUXELLES, "be"), "Diadema", "on reste dans le pays choisi")
+        self.assertEqual(vers(self.LONDRES, "gb", evites={"Baiduri"}), "Diadema",
+                         "en panne, et seul dans son pays : ailleurs plutôt que rien")
+        self.assertEqual(vers({**self.LONDRES, "nom": "Disparu"}, "lv"), "Hunor", "retiré par AirVPN")
+        # Sans ping, impossible de savoir ce qui est loin : on reste en Europe
+        self.assertEqual(vers(self.BRUXELLES, pings={}, evites={"Baiduri", "Hunor"}), "Diadema")
+        self.assertIsNone(tunnel.remplacant({}, self.LONDRES, None, {}))
+
     def test_pings(self):
         sortie = "3 packets\nrtt min/avg/max/mdev = 13.612/14.900/16.100/0.700 ms\n"
         with mock.patch.object(tunnel.subprocess, "run", lambda c, **_: mock.Mock(
@@ -212,6 +240,36 @@ class Configs(unittest.TestCase):
         self.assertEqual(pays["nl"]["serveurs"][0]["libre"], 750)  # envoi + réception, donc la moitié
         self.assertEqual((tunnel.ecrire_debit(750), tunnel.ecrire_debit(6391)),
                          ("750 Mbit/s", "6,4 Gbit/s"))
+
+    def test_veille(self):
+        appels = []
+
+        def systemctl(commande, **_):
+            appels.append(" ".join(commande[2:]))
+            return mock.Mock(returncode=self.code, stderr="Failed to connect to bus")
+        self.code = 0
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(tunnel, "MINUTEUR", Path(d) / "systemd/user/tunnel-veille.timer"), \
+                mock.patch.object(tunnel.subprocess, "run", systemctl), \
+                mock.patch.object(tunnel.shutil, "which", lambda _: "/usr/bin/tunnel-vpn"):
+            tunnel.regler_veille(False)  # déjà désactivé : pas d'erreur
+            tunnel.regler_veille(True)
+            service = tunnel.MINUTEUR.with_suffix(".service")
+            self.assertIn("ExecStart=/usr/bin/tunnel-vpn --veille\n", service.read_text())
+            self.assertIn("OnUnitInactiveSec=15min\n", tunnel.MINUTEUR.read_text())
+            if VERIFIER:
+                r = REEL([VERIFIER, "verify", "--user", "--man=no", tunnel.MINUTEUR, service],
+                         capture_output=True, text=True, env={**os.environ, "XDG_RUNTIME_DIR": d})
+                self.assertNotRegex(r.stderr, "Failed to initialize|Unknown|Failed to parse")
+            tunnel.regler_veille(False)
+            self.assertEqual(list(tunnel.MINUTEUR.parent.iterdir()), [])
+            self.assertEqual(appels, ["daemon-reload", "daemon-reload",
+                                      "enable --now tunnel-veille.timer",
+                                      "disable --now tunnel-veille.timer", "daemon-reload"])
+            self.code = 1  # systemd absent : rien ne traîne
+            with self.assertRaisesRegex(tunnel.Erreur, "systemd"):
+                tunnel.regler_veille(True)
+            self.assertEqual(list(tunnel.MINUTEUR.parent.iterdir()), [])
 
     def test_allumage(self):
         with tempfile.TemporaryDirectory() as d, \

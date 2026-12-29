@@ -66,5 +66,25 @@ fun recommande(pays: List<Pays>, pings: Map<String, Int>, evites: Set<String> = 
     pays.filter { pings.isNotEmpty() || it.europe }.flatMap { it.serveurs }
         .filter { it.nom !in evites }.minByOrNull { note(it, pings[it.lieu]) }
 
+/**
+ * Le serveur vers lequel partir si l'actuel est saturé, en panne ou retiré. null = rester.
+ * Dans le pays [voulu], choisi à la main, on reste tant qu'un serveur y répond.
+ */
+fun remplacant(
+    pays: List<Pays>, actuel: Serveur, voulu: String?, pings: Map<String, Int>, evites: Set<String> = emptySet()
+): Serveur? {
+    fun noter(s: Serveur) = note(s, pings[s.lieu])
+    val ici = pays.flatMap { it.serveurs }.find { it.nom == actuel.nom && it.nom !in evites }
+    if (ici != null && qualite(ici, pings[ici.lieu]) != Qualite.SATURE) return null
+    val choix = pays.filter { pings.isNotEmpty() || it.europe || it.code == voulu }.flatMap { it.serveurs }
+        .filter { it.nom != actuel.nom && it.nom !in evites }
+    val surPlace = choix.filter { it.code == voulu }
+    val mieux = (if (voulu != null && (ici != null || surPlace.isNotEmpty())) surPlace else choix)
+        .minByOrNull(::noter) ?: return null
+    return mieux.takeIf { ici == null || noter(it) <= noter(ici) / 2 } // assez mieux pour une coupure ?
+}
+
+// Espaces et barre insécables : « 4,8 Gbit/s » ne se coupe pas en fin de ligne.
 fun ecrireDebit(mbits: Int) =
-    if (mbits >= 1000) String.format(Locale.FRANCE, "%.1f Gbit/s", mbits / 1000.0) else "$mbits Mbit/s"
+    if (mbits >= 1000) String.format(Locale.FRANCE, "%.1f\u00A0Gbit/\u2060s", mbits / 1000.0)
+    else "$mbits\u00A0Mbit/\u2060s"

@@ -12,6 +12,7 @@ app claire, et prépare aussi les configs de tes autres machines (NAS, télépho
   ([comment](#comment-le-meilleur-serveur-est-choisi)). Tu peux aussi trier par débit, charge ou ping.
 - **Tes propres serveurs** : l'accès à ta maison par ta Freebox, en même temps qu'AirVPN (Linux).
 - **Connexion à l'allumage**, du PC comme du téléphone, si tu l'actives.
+- **Change de serveur s'il sature**, si tu l'actives : vérification toutes les 15 minutes.
 - **Tes autres machines** : bloc Docker prêt pour Gluetun, QR code pour le téléphone, fichier
   `.conf`, ou fichier protégé par mot de passe pour un ami.
 - **Se met à jour tout seul** à l'ouverture.
@@ -88,6 +89,11 @@ lourde (25 Mo) à travers chaque serveur, et classe du plus rapide au plus lent 
 
 AirVPN additionne l'envoi et la réception dans ses chiffres. Tunnel affiche la moitié, ce dont tu
 profites vraiment. Un serveur qui ne répond pas est évité pendant 10 minutes.
+
+**Changer de serveur s'il sature** (menu sur Linux, Réglages sur Android) vérifie ton serveur toutes
+les 15 minutes, même app fermée. Tunnel n'en change que s'il est saturé, en panne ou retiré, et si un
+autre fait au moins deux fois mieux : chaque changement coupe les connexions en cours. Il laisse finir
+les gros téléchargements (plus de 20 Mbit/s), et reste dans le pays si tu en as choisi un à la main.
 
 ## Sécurité
 

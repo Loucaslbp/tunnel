@@ -262,6 +262,17 @@ ok(mesure.startswith("{'b': ") and "mort" not in mesure and compteur("pings") ==
 ok(reseau.connecte() and serveur_joint() == "A", "le VPN n'a pas bougé")
 remettre_a_zero()  # la sonde a compté comme fuites les pings vers « mort », inconnu d'elle
 
+print("Débit du tunnel", flush=True)
+calme, debits = T.Reseau.debit(), []
+mesure = threading.Thread(target=lambda: debits.append(T.Reseau.debit()))
+mesure.start()
+while mesure.is_alive():
+    with socket.create_connection(("10.128.0.1", 81), 5) as gros:
+        while gros.recv(65536):
+            pass
+ok(calme < T.TRANSFERT < debits[0],
+   f"un téléchargement en cours se voit : {calme:.1f} puis {debits[0]:.0f} Mbit/s")
+
 print("Changement de serveur, de A vers B", flush=True)
 debut = time.monotonic()
 faire(reseau.connecter, champs, B, False)

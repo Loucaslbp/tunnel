@@ -12,11 +12,13 @@ import android.provider.Settings
 import com.wireguard.android.backend.BackendException
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
@@ -43,6 +45,9 @@ data class Etat(
     val erreur: String? = null
 )
 
+private const val VEILLE = 15 * 60_000L // entre deux vérifications du serveur
+private const val TRANSFERT = 20 // Mbit/s : au-delà, un transfert est en cours et le serveur suit
+
 /** Le tunnel, piloté par la bibliothèque officielle WireGuard. */
 object Vpn : Tunnel {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -52,7 +57,7 @@ object Vpn : Tunnel {
     private lateinit var reglages: Reglages
     private lateinit var app: Context
     private var verification: Job? = null
-    private var automate: Job? = null // choisit le serveur au démarrage du téléphone
+    private var automate: Job? = null // change de serveur sans qu'on le demande
     private val echecs = ConcurrentHashMap<String, Long>() // serveur sans réponse : heure de l'échec
     val etat = interne.asStateFlow()
 
@@ -71,6 +76,17 @@ object Vpn : Tunnel {
                 automate = scope.launch { connecterAuMieux() }
             }
         }
+        // Ce compte à rebours s'arrête quand le téléphone dort : rien ne le réveille pour ça.
+        scope.launch {
+            while (true) {
+                delay(VEILLE)
+                if (reglages.veille && etat.value.connecte && etat.value.occupe == null) {
+                    val tache = launch { veiller() }
+                    automate = tache
+                    tache.join()
+                }
+            }
+        }
     }
 
     private fun numeroAllumage() = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, 0)
@@ -80,6 +96,7 @@ object Vpn : Tunnel {
      * et change de serveur s'il ne répond pas ou s'il est devenu bien moins bon que le meilleur.
      */
     private suspend fun connecterAuMieux() {
+        reglages.voulu = null
         var pays = AirVpn.connus(app)
         var pings = reglages.pings
         repeat(4) {
@@ -95,6 +112,43 @@ object Vpn : Tunnel {
                 pays = AirVpn.pays(app).first
                 pings = Pings.actualiser(app, pays)
             }
+        }
+    }
+
+    /** Quitte un serveur saturé, en panne ou retiré par AirVPN pour le meilleur autre. */
+    suspend fun veiller() {
+        val actuel = etat.value.serveur ?: return
+        val (pays, aJour) = AirVpn.pays(app)
+        if (aJour) {
+            if (debit() > TRANSFERT) return // on ne coupe pas un téléchargement en cours
+        } else {
+            // Pas de liste : est-ce le site, notre connexion ou le serveur ? Le ping direct tranche.
+            val temoins = pays.take(5).map { it.serveurs.first() }.filter { it.nom != actuel.nom }
+            val muet = AirVpn.ipVisible() == null && Pings.mesurer(temoins.associate { it.nom to it.ip }).isNotEmpty()
+            if (!muet) return
+            echecs[actuel.nom] = SystemClock.elapsedRealtime()
+        }
+        repeat(3) {
+            val e = etat.value
+            if (!e.connecte || e.occupe != null) return
+            val nouveau = remplacant(pays, e.serveur ?: return, reglages.voulu, reglages.pings, evites()) ?: return
+            ouvrir(nouveau).join()
+            verification?.join()
+            if (etat.value.ip != null || !etat.value.verifie) return
+        }
+    }
+
+    /** Ce qui passe dans le tunnel en ce moment, en Mbit/s, mesuré sur 3 secondes. */
+    private suspend fun debit(): Double {
+        fun total() = moteur.getStatistics(this).run { totalRx() + totalTx() }
+        return try {
+            val avant = total()
+            delay(3000)
+            (total() - avant) * 8 / 3 / 1e6
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            0.0
         }
     }
 
