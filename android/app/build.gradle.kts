@@ -37,6 +37,7 @@ android {
             matchingFallbacks += "release"
             signingConfig = signingConfigs.getByName("debug")
             proguardFile("proguard-essai.pro")
+            testProguardFile("proguard-tests.pro")
             buildConfigField("String", "DEPOT", fauxGitHub)
         }
         debug { buildConfigField("String", "DEPOT", fauxGitHub) } // « version suivante » des essais
