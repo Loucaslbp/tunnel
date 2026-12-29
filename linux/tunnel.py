@@ -375,15 +375,17 @@ def note(serveur, ms):
 
 
 def qualite(serveur, ms):
-    """Verdict lisible, avec sa couleur : (texte, style)."""
+    """Verdict lisible et sa couleur, ou None tant qu'on ne connaît pas la distance."""
     n = note(serveur, ms)
+    if n >= 3 and 200 / max(serveur["libre"], 1) > n / 2:
+        return "Saturé", "error"
+    if ms is None:
+        return None
     if n < 0.9:
         return "Excellent", "success"
     if n < 1.6:
         return "Bon", "success"
-    if n < 3:
-        return "Moyen", "warning"
-    return ("Saturé" if 200 / max(serveur["libre"], 1) > n / 2 else "Loin"), "error"
+    return ("Moyen", "warning") if n < 3 else ("Loin", "error")
 
 
 def cle_tri(serveur, tri, pings):
@@ -407,12 +409,16 @@ def ecrire_debit(mbits):
     return f"{mbits / 1000:.1f} Gbit/s".replace(".", ",") if mbits >= 1000 else f"{mbits} Mbit/s"
 
 
-def mesurer_pings(cibles):
-    """Temps de réponse en millisecondes : {ville: ms}. N'a de sens que hors VPN."""
+def mesurer_pings(cibles, sortie):
+    """Temps de réponse en millisecondes : {ville: ms}.
+
+    Les pings partent directement par l'interface « sortie » (Wi-Fi ou câble), à côté du VPN.
+    À travers lui, ils ajouteraient le détour par le serveur connecté.
+    """
     def mesurer(ip):
         try:
-            r = subprocess.run(["ping", "-n", "-q", "-c", "3", "-i", "0.3", "-W", "1", ip],
-                               capture_output=True, text=True, timeout=8,
+            r = subprocess.run(["ping", "-n", "-q", "-c", "3", "-i", "0.3", "-W", "1", "-I", sortie,
+                                ip], capture_output=True, text=True, timeout=8,
                                env={**os.environ, "LC_ALL": "C"})
         except (OSError, subprocess.TimeoutExpired):
             return None
@@ -424,12 +430,12 @@ def mesurer_pings(cibles):
 
 
 def pings_connus():
-    """Les derniers pings mesurés, et leur âge en secondes."""
+    """Les derniers pings mesurés, et l'heure de la mesure."""
     try:
         d = json.loads((CACHE / "pings.json").read_text(encoding="utf-8"))
-        return {str(v): int(ms) for v, ms in d["pings"].items()}, max(time.time() - d["heure"], 0)
+        return {str(v): int(ms) for v, ms in d["pings"].items()}, float(d["heure"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {}, float("inf")
+        return {}, 0
 
 
 def retenir_pings(pings):
@@ -517,6 +523,18 @@ class Reseau:
         return [ac.get_id() for ac in self.client.get_active_connections()
                 if ac.get_connection_type() in ("wireguard", "vpn") and ac.get_id() != self.TUNNEL
                 and not ac.get_id().startswith((self.ACCES, self.TOUT))]
+
+    def sortie(self):
+        """L'interface qui mène à Internet hors de tout VPN (Wi-Fi ou câble), ou None."""
+        tunnels = (NM.DeviceType.WIREGUARD, NM.DeviceType.TUN, NM.DeviceType.IP_TUNNEL,
+                   NM.DeviceType.DUMMY)
+        sorties = []
+        for d in self.client.get_devices():
+            ip4 = d.get_ip4_config()
+            if ip4 and d.get_device_type() not in tunnels:
+                sorties += [(r.get_metric(), d.get_iface()) for r in ip4.get_routes()
+                            if r.get_prefix() == 0]
+        return min(sorties)[1] if sorties else None
 
     def deja_sur(self, reseaux):
         """Le PC est-il déjà dans un de ces réseaux, hors tunnels ? Renvoie lequel, ou None."""
@@ -818,7 +836,9 @@ class Fenetre(Adw.ApplicationWindow):
         self.occupe = None      # texte de l'action en cours
         self.relancer = False
         self.reseau = None
-        self.pings, self.age_pings = pings_connus()  # par ville, mesurés hors VPN
+        self.pings, self.heure_pings = pings_connus()  # par ville, mesurés à côté du VPN
+        self.mesure = False     # mesure des pings en cours
+        self.apres_mesure = []  # à appeler quand elle est finie
         self.evites = {}        # nom du serveur sans réponse : heure de l'échec
         self.muet = False       # le serveur perso connecté n'a pas répondu
         self.discret = False    # lancé à l'allumage du PC, sans fenêtre
@@ -878,7 +898,8 @@ class Fenetre(Adw.ApplicationWindow):
         fin = Gio.Menu()
         fin.append("À propos de Tunnel", "win.a-propos")
         menu.append_section(None, fin)
-        for nom, action in (("actualiser", self.actualiser), ("a-propos", self.a_propos),
+        for nom, action in (("actualiser", lambda: self.actualiser(forcer=True)),
+                            ("a-propos", self.a_propos),
                             ("maj", lambda: self.chercher_maj(demande=True))):
             a = Gio.SimpleAction.new(nom, None)
             a.connect("activate", lambda _a, _p, f=action: f())
@@ -1045,36 +1066,50 @@ class Fenetre(Adw.ApplicationWindow):
             "donc pas toujours le meilleur.\n\n"
             "Au-delà de 1 Gbit/s libre, en avoir encore plus n'apporte rien à une connexion "
             "normale : à ce stade, c'est le plus proche qui gagne.\n\n"
-            "Un serveur qui ne répond pas est évité pendant 10 minutes. Le ping est mesuré quand le "
-            "VPN est coupé, sinon il serait faux."))
+            "Un serveur qui ne répond pas est évité pendant 10 minutes.\n\n"
+            "Le ping est mesuré à côté du VPN, sans le couper : à travers lui, il serait faux. "
+            "Ces quelques paquets vides ne vont qu'aux serveurs d'AirVPN."))
 
     def trier(self, tri):
         self.etat["tri"] = tri
         self.sauver()
         self.dessiner_pays()
-        if tri == "ping" and not self.pings and self.reseau_occupe():
-            self.dire("Déconnecte-toi pour mesurer le ping : à travers le VPN, il serait faux.")
-        self.mesurer()
+        self.mesurer(forcer=tri == "ping" and not self.pings)
 
-    def mesurer(self, force=False, suite=lambda: None):
-        """Ping d'un serveur par ville, une fois par heure au plus. Jamais à travers un VPN."""
-        if self.reseau_occupe() or not self.pays or getattr(self, "mesure", False) \
-                or (self.age_pings < 3600 and not force):
-            return suite()
+    def mesurer(self, forcer=False, suite=None):
+        """Ping d'un serveur par ville, une fois par heure au plus, même VPN ouvert."""
+        if suite:
+            self.apres_mesure.append(suite)
+        if self.mesure:
+            return
+
+        def rendre():
+            suites, self.apres_mesure = self.apres_mesure, []
+            for s in suites:
+                s()
+        recents = 0 <= time.time() - self.heure_pings < 3600
+        # Internet bloqué par le coupe-circuit : rien ne doit sortir, pas même un ping.
+        sortie = None if self.reseau is None or self.reseau.bloque() else self.reseau.sortie()
+        if not sortie or not self.pays or (recents and not forcer):
+            return rendre()
         self.mesure = True
+        if not self.pings:
+            self.dessiner_pays()  # montre que la mesure est en cours
 
         def fini(pings, _err):
             self.mesure = False
-            if pings and not self.reseau_occupe():  # VPN ouvert entre-temps : mesures faussées
-                self.pings, self.age_pings = pings, 0
+            if pings:
+                self.pings, self.heure_pings = pings, time.time()
                 retenir_pings(pings)
-                self.dessiner_pays()
-            suite()
+            elif forcer:
+                self.dire("Aucune réponse au ping : ton réseau le bloque peut-être.")
+            self.dessiner_pays()
+            rendre()
         cibles = {}
         for p in self.pays.values():
             for s in p["serveurs"]:  # du moins chargé au plus chargé
                 cibles.setdefault(ville(s), s["ip"])
-        en_fond(lambda: mesurer_pings(cibles), fini)
+        en_fond(lambda: mesurer_pings(cibles, sortie), fini)
 
     def meilleur(self, pays):
         self.evites = {n: t for n, t in self.evites.items() if time.monotonic() - t < 600}
@@ -1088,7 +1123,8 @@ class Fenetre(Adw.ApplicationWindow):
     def mesure_de(self, pays):
         s, tri = self.meilleur(pays), self.etat["tri"]
         ms = self.pings.get(ville(s))
-        ping = f"{ms} ms" if ms is not None else "ping non mesuré"
+        ping = f"{ms} ms" if ms is not None else \
+            "mesure du ping…" if self.mesure else "ping inconnu"
         libre = f"{ecrire_debit(s['libre'])} libres"
         if tri == "conseil":
             return f"{s['ville']}, {ping}, {libre}"
@@ -1128,9 +1164,9 @@ class Fenetre(Adw.ApplicationWindow):
             s, code = self.meilleur(p), p["code"]
             l = ligne(drapeau(code), p["nom"], self.mesure_de(p),
                       " ".join([p["nom"], p["en"], *(x["ville"] for x in p["serveurs"])]), s)
-            if tri == "conseil":
-                verdict, couleur = qualite(s, self.pings.get(ville(s)))
-                l.add_suffix(Gtk.Label(label=verdict, css_classes=[couleur, "caption-heading"]))
+            verdict = qualite(s, self.pings.get(ville(s))) if tri == "conseil" else None
+            if verdict:
+                l.add_suffix(Gtk.Label(label=verdict[0], css_classes=[verdict[1], "caption-heading"]))
             if code == ici:
                 l.add_suffix(Gtk.Image(icon_name="object-select-symbolic", css_classes=["success"],
                                        tooltip_text="Connecté"))
@@ -1308,8 +1344,8 @@ class Fenetre(Adw.ApplicationWindow):
                 self.action_finie(erreur)
         suivant()
 
-    def actualiser(self, discret=False, suite=lambda: None):
-        """Recharge la liste. AirVPN met ses chiffres à jour toutes les 5 minutes."""
+    def actualiser(self, discret=False, forcer=False, suite=None):
+        """Recharge la liste, et remesure les pings s'ils datent ou si forcer est vrai."""
         def fini(res, _err):
             pays, frais = res or ({}, False)
             if pays and (frais or not self.pays):
@@ -1317,7 +1353,9 @@ class Fenetre(Adw.ApplicationWindow):
                 self.dessiner_pays()
             if not frais and not discret:
                 self.dire("airvpn.org ne répond pas : liste des serveurs pas à jour.")
-            self.mesurer(force=not discret and bool(pays), suite=suite)
+            if suite and self.pings:
+                return suite()  # à l'allumage : se protéger d'abord, remesurer ensuite
+            self.mesurer(forcer, suite)
         en_fond(liste_pays, fini)
 
     def _toutes_les_5_min(self):
@@ -1368,16 +1406,18 @@ class Fenetre(Adw.ApplicationWindow):
             avis.set_body(f"{PAYS.get(serveur['code'], serveur['ville'])}, {serveur['ville']} "
                           f"({serveur['nom']})")
             self.get_application().send_notification("allumage", avis)
+            self.mesurer()  # pour le prochain allumage
             self._se_retirer()
         self.apres_verif = bilan
         self.aller(serveur)
 
     def _se_retirer(self):
-        """Quitte, sauf si la fenêtre a été ouverte entre-temps. Laisse finir la mise à jour."""
+        """Quitte une fois les tâches de fond finies, sauf si la fenêtre a été ouverte."""
         def partir():
-            if self.discret and not self.maj_en_cours:
+            occupe = self.maj_en_cours or self.mesure
+            if self.discret and not occupe:
                 self.get_application().quit()
-            return self.discret and self.maj_en_cours
+            return self.discret and occupe
         GLib.timeout_add_seconds(1, partir)
 
     # ---------------------------------------------------------------- Onglet « Appareils »

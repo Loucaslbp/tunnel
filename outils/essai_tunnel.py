@@ -137,9 +137,11 @@ sh("ip netns exec net nft -f -", """
 table inet sonde {
   counter fuites { }
   counter directs { }
+  counter pings { }
   chain c { type filter hook prerouting priority -300;
     iifname "pc" ip daddr { 203.0.113.1, 203.0.113.2 } udp dport 1637 accept
     iifname "pc" ip daddr 203.0.113.3 udp dport 33125 counter name directs accept
+    iifname "pc" ip daddr 203.0.113.2 icmp type echo-request counter name pings accept
     iifname "pc" meta l4proto ipv6-icmp accept
     iifname "pc" ip daddr 198.51.100.1 meta l4proto icmp accept
     iifname "pc" counter name fuites drop
@@ -249,6 +251,16 @@ for cible in ("8.8.8.8", "-6 2001:4860:4860::8888"):
 ok(sh("getent ahostsv4 essai.exemple").startswith("10.128.0.1"), "les noms sont résolus par le VPN")
 time.sleep(1)
 ok(fuites() == 0, "aucune fuite, IPv4 et IPv6")
+
+print("Ping à côté du tunnel", flush=True)
+ok(reseau.sortie() == "wan0", "l'app reconnaît la vraie connexion, VPN ouvert")
+mesure = sh(f"""runuser -u nobody -- {sys.executable} -c '
+import sys; sys.path.insert(0, "{INSTALLE}"); sys.dont_write_bytecode = True
+import tunnel; print(tunnel.mesurer_pings({{"b": "203.0.113.2", "mort": "203.0.113.77"}}, "wan0"))'""")
+ok(mesure.startswith("{'b': ") and "mort" not in mesure and compteur("pings") == 3,
+   f"mesuré sans couper le VPN, par un utilisateur normal : {mesure}")
+ok(reseau.connecte() and serveur_joint() == "A", "le VPN n'a pas bougé")
+remettre_a_zero()  # la sonde a compté comme fuites les pings vers « mort », inconnu d'elle
 
 print("Changement de serveur, de A vers B", flush=True)
 debut = time.monotonic()

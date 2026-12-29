@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -104,6 +105,9 @@ class Classement(unittest.TestCase):
         self.assertEqual(tunnel.qualite(self.LONDRES, 19)[0], "Excellent")
         self.assertEqual(tunnel.qualite(self.BRUXELLES, 14)[0], "Saturé")
         self.assertEqual(tunnel.qualite({**self.LONDRES, "code": "jp"}, 235)[0], "Loin")
+        # Distance inconnue : pas de verdict, sauf si le serveur est de toute façon saturé
+        self.assertIsNone(tunnel.qualite(self.LONDRES, None))
+        self.assertEqual(tunnel.qualite(self.BRUXELLES, None)[0], "Saturé")
 
     def test_autres_tris(self):
         tous = (self.BRUXELLES, self.LONDRES, self.RIGA)
@@ -125,13 +129,34 @@ class Classement(unittest.TestCase):
         sortie = "3 packets\nrtt min/avg/max/mdev = 13.612/14.900/16.100/0.700 ms\n"
         with mock.patch.object(tunnel.subprocess, "run", lambda c, **_: mock.Mock(
                 stdout=sortie if c[-1] == "192.0.2.1" else "100% packet loss")):
-            self.assertEqual(tunnel.mesurer_pings({"a": "192.0.2.1", "b": "192.0.2.2"}), {"a": 14})
+            self.assertEqual(tunnel.mesurer_pings({"a": "192.0.2.1", "b": "192.0.2.2"}, "wlan0"),
+                             {"a": 14})
         with tempfile.TemporaryDirectory() as d, mock.patch.object(tunnel, "CACHE", Path(d) / "c"):
-            self.assertEqual(tunnel.pings_connus(), ({}, float("inf")))
+            self.assertEqual(tunnel.pings_connus(), ({}, 0))
             tunnel.retenir_pings({"a": 14})
-            pings, age = tunnel.pings_connus()
+            pings, heure = tunnel.pings_connus()
             self.assertEqual(pings, {"a": 14})
-            self.assertLess(age, 5)
+            self.assertLess(time.time() - heure, 5)
+
+    def test_sortie(self):
+        """Le ping part par la vraie connexion, jamais par un tunnel."""
+        def carte(nom, genre, *routes):
+            return mock.Mock(**{
+                "get_iface.return_value": nom, "get_device_type.return_value": genre,
+                "get_ip4_config.return_value": mock.Mock(**{"get_routes.return_value": [
+                    mock.Mock(**{"get_prefix.return_value": p, "get_metric.return_value": m})
+                    for p, m in routes]}) if routes else None})
+        g = tunnel.NM.DeviceType
+        cartes = [carte("lo", g.LOOPBACK), carte("wlp2s0", g.WIFI, (24, 600), (0, 600)),
+                  carte("tunnel-airvpn", g.WIREGUARD, (0, 50)), carte("tun0", g.TUN, (0, 50)),
+                  carte("virbr0", g.BRIDGE, (24, 0))]
+        reseau = object.__new__(tunnel.Reseau)
+        reseau.client = mock.Mock(**{"get_devices.side_effect": lambda: cartes})
+        self.assertEqual(reseau.sortie(), "wlp2s0")
+        cartes.append(carte("enp3s0", g.ETHERNET, (0, 100)))  # le câble passe avant le Wi-Fi
+        self.assertEqual(reseau.sortie(), "enp3s0")
+        cartes[:] = cartes[2:5]
+        self.assertIsNone(reseau.sortie())
 
 
 class Configs(unittest.TestCase):
