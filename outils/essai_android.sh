@@ -54,7 +54,7 @@ df -h "$HOME" | tail -1
 sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
     /usr/share/swift "$ANDROID_HOME/ndk"
 df -h "$HOME" | tail -1
-emulator -avd essai -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
+emulator -avd essai -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -cores 4 -memory 4096 \
     >"$tmp/emulateur.log" 2>&1 &
 emulateur=$!
 sleep 10
@@ -66,7 +66,10 @@ timeout 400 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)
     tail -40 "$tmp/emulateur.log"
     exit 1
 }
-adb shell settings put global window_animation_scale 0
+for r in window_animation_scale transition_animation_scale animator_duration_scale; do
+    adb shell settings put global $r 0
+done
+sleep 60 # Android finit de s'installer : le brusquer le fait planter
 adb shell cmd uimode night no
 echo "::endgroup::"
 

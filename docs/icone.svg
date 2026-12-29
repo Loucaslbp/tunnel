@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <title>Tunnel</title>
+  <defs>
+    <linearGradient id="a" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e4f7fc"/><stop offset="1" stop-color="#a5dcec"/>
+    </linearGradient>
+    <linearGradient id="b" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7cc6e2"/><stop offset="1" stop-color="#4b9dc6"/>
+    </linearGradient>
+    <linearGradient id="c" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3f86b3"/><stop offset="1" stop-color="#275f8c"/>
+    </linearGradient>
+    <linearGradient id="d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1f4f7b"/><stop offset="1" stop-color="#143657"/>
+    </linearGradient>
+    <linearGradient id="e" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff9c2"/><stop offset="1" stop-color="#f6de3c"/>
+    </linearGradient>
+    <linearGradient id="f" gradientUnits="userSpaceOnUse" x1="0" y1="86" x2="0" y2="118">
+      <stop offset="0" stop-color="#f8e350" stop-opacity=".95"/>
+      <stop offset=".5" stop-color="#e9ecb0" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#a5dcec" stop-opacity=".25"/>
+    </linearGradient>
+    <radialGradient id="g" gradientUnits="userSpaceOnUse" cx="64" cy="68" r="22">
+      <stop offset="0" stop-color="#f6de3c" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#f6de3c" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="h"><rect x="8" y="6" width="112" height="112" rx="27"/></clipPath>
+  </defs>
+  <rect x="8" y="10" width="112" height="112" rx="27" fill="#0a1d31"/>
+  <g clip-path="url(#h)">
+    <path d="M8 6h112v112H8z" fill="url(#a)"/>
+    <path d="M18 118V66a46 46 0 0 1 92 0v52z" fill="url(#b)"/>
+    <path d="M27.5 118V67a36.5 36.5 0 0 1 73 0v51z" fill="url(#c)"/>
+    <path d="M36.5 118V68a27.5 27.5 0 0 1 55 0v50z" fill="url(#d)"/>
+    <path d="M45 118V69a19 19 0 0 1 38 0v49z" fill="#0a1d31"/>
+    <circle cx="64" cy="68" r="22" fill="url(#g)"/>
+    <path d="M58.5 86h11L88 118H40z" fill="url(#f)"/>
+    <path d="M64 55.5a8.5 8.5 0 0 1 4.600 15.65L71 87H57l2.400-15.85A8.5 8.5 0 0 1 64 55.5z" fill="url(#e)"/>
+  </g>
+</svg>

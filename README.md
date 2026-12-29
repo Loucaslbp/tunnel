@@ -1,0 +1,123 @@
+<p align="center"><img src="docs/icone.svg" width="128" alt=""></p>
+<h1 align="center">Tunnel</h1>
+<p align="center">Une interface simple pour AirVPN, sur Linux et Android.</p>
+
+Choisis un pays, clique, c'est connecté. Tunnel remplace l'app officielle d'AirVPN par une petite
+app claire, et prépare aussi les configs de tes autres machines (NAS, téléphone).
+
+<p align="center"><img src="docs/linux.png" width="700" alt="Tunnel sur Linux : connecté en Suisse, puis export d'une config"></p>
+
+- **Une seule config pour tous les pays.** Pas besoin d'en générer une par serveur.
+- **Le serveur le moins chargé est choisi pour toi**, dans chaque pays.
+- **Tes autres machines** : bloc Docker prêt pour Gluetun, QR code pour le téléphone, fichier
+  `.conf`, ou fichier protégé par mot de passe pour un ami.
+- **Se met à jour tout seul** à l'ouverture.
+
+Il te faut un abonnement [AirVPN](https://airvpn.org). Tunnel est un projet indépendant, sans lien
+avec AirVPN.
+
+## Installer
+
+### Fedora
+
+```bash
+sudo dnf install https://github.com/Loucaslbp/tunnel/releases/latest/download/tunnel-fedora.rpm
+```
+
+### CachyOS, Arch
+
+```bash
+curl -LO https://github.com/Loucaslbp/tunnel/releases/latest/download/tunnel-cachyos.pkg.tar.zst
+sudo pacman -U ./tunnel-cachyos.pkg.tar.zst
+```
+
+Sous KDE, garde KWallet activé : c'est lui qui protège tes clés.
+
+### Android 12 et plus
+
+Ouvre [tunnel.apk](https://github.com/Loucaslbp/tunnel/releases/latest/download/tunnel.apk) sur le
+téléphone. Android demande d'autoriser l'installation depuis ton navigateur, c'est normal hors du
+Play Store.
+
+## Premiers pas
+
+1. Sur AirVPN, dans **Client Area > Devices**, crée un appareil par machine (PC, NAS, téléphone).
+2. Dans **Config Generator**, choisis Linux, WireGuard et ton appareil, puis télécharge le `.conf`.
+   Le pays n'a pas d'importance.
+3. Dans Tunnel, clique sur **Ajouter ma config** et choisis ce fichier.
+4. Clique sur un pays.
+
+**Pour le téléphone**, ajoute sa config dans l'onglet **Appareils** du PC, ouvre-la, puis
+**QR code**. Scanne-le avec Tunnel sur le téléphone.
+
+**Pour un NAS avec Gluetun**, ajoute sa config, choisis le pays et le port réservé sur AirVPN, puis
+**Copier pour Gluetun**.
+
+Une config ne sert qu'à une machine à la fois. Si deux machines partagent la même, elles se
+coupent la connexion l'une l'autre.
+
+## Sécurité
+
+**Ce qui sort de ta machine.** L'app contacte `airvpn.org` (liste des serveurs, vérification que tu
+passes bien par eux) et `github.com` (mises à jour). Pas de compte, pas de pistage, pas de serveur
+à nous.
+
+**Tes clés.** Sur Linux, elles sont dans le trousseau chiffré du système. Pendant la connexion,
+NetworkManager les garde en mémoire vive, jamais sur le disque. Sur Android, elles sont chiffrées
+par Android Keystore et exclues des sauvegardes Google.
+
+**Les fuites.** Tout le trafic passe dans le tunnel, DNS et IPv6 compris. Si le serveur tombe,
+rien ne sort en clair. Sur Linux, tout est bloqué pendant un changement de pays.
+
+- *Couper Internet si le VPN s'arrête* (menu, Linux) garde le blocage même si le VPN est coupé
+  depuis les réglages du bureau. Le réseau local reste joignable.
+- Sur Android, c'est le système qui s'en charge : **Réglages > Couper Internet sans VPN** ouvre le
+  bon écran. Active-le pour ne rien laisser passer pendant un changement de pays.
+
+**Les mises à jour.** Chaque version est signée. Sur Linux, la signature est revérifiée à chaque
+ouverture, et une version modifiée sur le disque n'est jamais lancée. Une version qui plante deux
+fois au démarrage est mise de côté. Sur Android, le système refuse tout APK signé par quelqu'un
+d'autre.
+
+**Ce que ça ne protège pas.** Les signatures sont faites par GitHub : si quelqu'un prend le contrôle
+du compte GitHub, il peut publier une fausse version. La double authentification du compte est donc
+indispensable.
+
+## Développer
+
+| Dossier | Contenu |
+|---|---|
+| `linux/` | L'app GTK (`tunnel.py`) et le lanceur qui vérifie les mises à jour (`lanceur.py`) |
+| `android/` | L'app Kotlin, avec la bibliothèque officielle WireGuard |
+| `outils/` | Construction, signature et essais |
+
+```bash
+python3 linux/lanceur.py                      # lancer l'app Linux sans l'installer
+python3 -m unittest discover linux/tests      # tests rapides
+cd android && ./gradlew assembleDebug         # construire l'app Android
+```
+
+Chaque envoi sur `main` lance [les essais](.github/workflows/publier.yml) : installation sur Fedora
+et Arch, vrai tunnel WireGuard avec recherche de fuites, émulateur Android, vraie mise à jour. Si
+tout passe, la version est signée et publiée. Le numéro suit tout seul (`VERSION` donne le début).
+
+Si l'app Linux a besoin d'un nouveau paquet système, ajoute-le dans `tunnel.spec` et `PKGBUILD`, et
+augmente `SOCLE` dans `lanceur.py` : les apps installées demanderont alors de réinstaller le paquet.
+
+### Clés de signature
+
+Elles se créent une seule fois, sur ton PC :
+
+```bash
+outils/creer-cles.sh
+```
+
+Le script les donne à GitHub sous forme de secrets et garde l'original dans
+`~/.config/tunnel-cles`. Sauvegarde ce dossier : sans lui, les apps installées ne pourront plus être
+mises à jour. Pour publier depuis une copie du dépôt, change aussi l'adresse `Loucaslbp/tunnel` dans
+`linux/lanceur.py`, `linux/tunnel.py` et `android/app/build.gradle.kts`.
+
+## Crédits
+
+[WireGuard](https://www.wireguard.com/) (marque déposée de Jason A. Donenfeld) et sa bibliothèque
+Android, GTK et libadwaita, NetworkManager, ZXing pour la lecture des QR codes.
