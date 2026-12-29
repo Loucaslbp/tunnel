@@ -35,6 +35,105 @@ PersistentKeepalive = 15
 """
 
 
+# Le format exact d'une Freebox
+FREEBOX = f"""[Interface]
+PrivateKey = {PRIVEE}
+Address = 192.168.27.65/32
+DNS = 212.27.38.253
+MTU = 1360
+
+[Peer]
+PublicKey = {PRIVEE}
+Endpoint = 203.0.113.9:33125
+AllowedIPs = 0.0.0.0/0, 192.168.27.64/27, 192.168.1.0/24
+PersistentKeepalive = 0
+"""
+
+
+class Perso(unittest.TestCase):
+    def test_freebox(self):
+        c = tunnel.lire_conf_perso(FREEBOX)
+        self.assertEqual(c["reseaux"], ["192.168.27.64/27", "192.168.1.0/24"])
+        self.assertEqual((c["point"], c["mtu"], c["dns"]),
+                         ("203.0.113.9:33125", 1360, ["212.27.38.253"]))
+        self.assertEqual(tunnel.lire_conf_perso(FREEBOX.replace("203.0.113.9", "maison.exemple.fr"))
+                         ["point"], "maison.exemple.fr:33125")
+
+    def test_refus(self):
+        for avant, apres in (("203.0.113.9:33125", "203.0.113.9"), (":33125", ":99999"),
+                             ("203.0.113.9", "a b"), ("203.0.113.9", "$(reboot)"),
+                             ("192.168.1.0/24", "maison"), ("MTU = 1360", "MTU = 1")):
+            with self.assertRaises(tunnel.Erreur, msg=apres):
+                tunnel.lire_conf_perso(FREEBOX.replace(avant, apres))
+        with self.assertRaisesRegex(tunnel.Erreur, "onglet Perso"):
+            tunnel.lire_conf(FREEBOX)
+
+    def test_reseaux_saisis(self):
+        self.assertEqual(tunnel.lire_reseaux("192.168.1.42/24, 10.0.0.0/8"),
+                         ["192.168.1.0/24", "10.0.0.0/8"])
+        for faux in ("", " , ", "maison", "0.0.0.0/0", "192.168.1.0/24, ::/0", "192.168.1.0/40"):
+            self.assertIsNone(tunnel.lire_reseaux(faux), faux)
+
+    def test_profils(self):
+        """NetworkManager accepte les deux formes de profil, avec les bonnes routes."""
+        reseau = object.__new__(tunnel.Reseau)
+        c = tunnel.lire_conf_perso(FREEBOX)
+        acces = reseau.profil_perso(c, "Freebox", c["reseaux"], False)
+        self.assertEqual(acces.get_id(), "Tunnel, accès à Freebox")
+        pair = acces.get_setting_by_name("wireguard").get_peer(0)
+        self.assertEqual([pair.get_allowed_ip(i) for i in range(pair.get_allowed_ips_len())],
+                         c["reseaux"])
+        self.assertEqual(acces.get_setting_ip4_config().get_num_dns(), 0)
+        self.assertEqual(acces.get_setting_ip6_config().get_method(), "disabled")
+        tout = reseau.profil_perso(c, "Freebox", c["reseaux"], True)
+        self.assertEqual(tout.get_setting_by_name("wireguard").get_peer(0).get_allowed_ips_len(), 2)
+        self.assertEqual(tout.get_setting_ip4_config().get_dns(0), "212.27.38.253")
+
+
+class Classement(unittest.TestCase):
+    """Chiffres réels d'AirVPN, relevés le 29 décembre 2026 vers 23 h."""
+    BRUXELLES = {"nom": "Mebsuta", "ville": "Brussels", "code": "be", "charge": 96, "libre": 31}
+    LONDRES = {"nom": "Baiduri", "ville": "London", "code": "gb", "charge": 36, "libre": 6391}
+    RIGA = {"nom": "Hunor", "ville": "Riga", "code": "lv", "charge": 14, "libre": 8555}
+    PINGS = {"be/Brussels": 14, "gb/London": 19, "lv/Riga": 47}
+
+    def test_proche_mais_sature_perd(self):
+        ordre = sorted((self.BRUXELLES, self.RIGA, self.LONDRES),
+                       key=lambda s: tunnel.cle_tri(s, "conseil", self.PINGS))
+        self.assertEqual([s["nom"] for s in ordre], ["Baiduri", "Hunor", "Mebsuta"])
+        self.assertEqual(tunnel.qualite(self.LONDRES, 19)[0], "Excellent")
+        self.assertEqual(tunnel.qualite(self.BRUXELLES, 14)[0], "Saturé")
+        self.assertEqual(tunnel.qualite({**self.LONDRES, "code": "jp"}, 235)[0], "Loin")
+
+    def test_autres_tris(self):
+        tous = (self.BRUXELLES, self.LONDRES, self.RIGA)
+        for tri, premier in (("debit", "Hunor"), ("charge", "Hunor"), ("ping", "Mebsuta")):
+            self.assertEqual(min(tous, key=lambda s: tunnel.cle_tri(s, tri, self.PINGS))["nom"],
+                             premier, tri)
+        # Sans mesure, un pays passe après ceux qui ont répondu
+        self.assertGreater(tunnel.cle_tri(self.RIGA, "ping", {}),
+                           tunnel.cle_tri(self.BRUXELLES, "ping", self.PINGS))
+
+    def test_serveur_en_panne_evite(self):
+        pays = {"serveurs": [self.LONDRES, {**self.LONDRES, "nom": "Autre", "libre": 300}]}
+        self.assertEqual(tunnel.meilleur_serveur(pays, "conseil", {})["nom"], "Baiduri")
+        self.assertEqual(tunnel.meilleur_serveur(pays, "conseil", {}, {"Baiduri"})["nom"], "Autre")
+        self.assertEqual(tunnel.meilleur_serveur({"serveurs": [self.RIGA]}, "conseil", {},
+                                                 {"Hunor"})["nom"], "Hunor")
+
+    def test_pings(self):
+        sortie = "3 packets\nrtt min/avg/max/mdev = 13.612/14.900/16.100/0.700 ms\n"
+        with mock.patch.object(tunnel.subprocess, "run", lambda c, **_: mock.Mock(
+                stdout=sortie if c[-1] == "192.0.2.1" else "100% packet loss")):
+            self.assertEqual(tunnel.mesurer_pings({"a": "192.0.2.1", "b": "192.0.2.2"}), {"a": 14})
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tunnel, "CACHE", Path(d) / "c"):
+            self.assertEqual(tunnel.pings_connus(), ({}, float("inf")))
+            tunnel.retenir_pings({"a": 14})
+            pings, age = tunnel.pings_connus()
+            self.assertEqual(pings, {"a": 14})
+            self.assertLess(age, 5)
+
+
 class Configs(unittest.TestCase):
     def test_lecture_et_export(self):
         c = tunnel.lire_conf(CONF)
@@ -77,13 +176,30 @@ class Configs(unittest.TestCase):
     def test_serveurs(self):
         def s(nom, code, charge, sante="ok", ip="192.0.2.1"):
             return {"public_name": nom, "country_code": code, "country_name": code, "health": sante,
-                    "location": "Ville", "currentload": charge, "ip_v4_in3": ip, "continent": "Europe"}
+                    "location": "Ville", "currentload": charge, "ip_v4_in3": ip, "continent": "Europe",
+                    "bw": 500, "bw_max": 2000}
         pays = tunnel.trier_serveurs({"servers": [
             s("A", "ch", 90), s("B", "ch", 10), s("C", "nl", 1, "error"), s("D", "nl", 5),
             s("E", "../", 1), s("F", "de", 1, ip="pas une ip"), {}]})
         self.assertEqual(sorted(pays), ["ch", "nl"])
         self.assertEqual([x["nom"] for x in pays["ch"]["serveurs"]], ["B", "A"])
         self.assertEqual(pays["nl"]["serveurs"][0]["nom"], "D")
+        self.assertEqual(pays["nl"]["serveurs"][0]["libre"], 750)  # envoi + réception, donc la moitié
+        self.assertEqual((tunnel.ecrire_debit(750), tunnel.ecrire_debit(6391)),
+                         ("750 Mbit/s", "6,4 Gbit/s"))
+
+    def test_allumage(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(tunnel, "ALLUMAGE", Path(d) / "autostart/t.desktop"):
+            with mock.patch.object(tunnel.shutil, "which", lambda _: "/usr/bin/tunnel-vpn"):
+                tunnel.regler_allumage(True)
+            self.assertIn("Exec=/usr/bin/tunnel-vpn --allumage\n", tunnel.ALLUMAGE.read_text())
+            tunnel.regler_allumage(False)
+            tunnel.regler_allumage(False)  # déjà désactivé : pas d'erreur
+            self.assertFalse(tunnel.ALLUMAGE.exists())
+            with mock.patch.object(tunnel.shutil, "which", lambda _: None), \
+                    self.assertRaises(tunnel.Erreur):
+                tunnel.regler_allumage(True)
 
     def test_etat_abime_mis_de_cote(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(tunnel, "CONFIG", Path(d)):

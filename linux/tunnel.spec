@@ -16,6 +16,7 @@ Requires:       libsecret
 Requires:       NetworkManager >= 1.42
 Requires:       NetworkManager-libnm
 Requires:       qrencode
+Requires:       iputils
 Requires:       hicolor-icon-theme
 Recommends:     google-noto-color-emoji-fonts
 

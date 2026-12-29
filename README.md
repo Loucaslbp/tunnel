@@ -5,10 +5,13 @@
 Choisis un pays, clique, c'est connecté. Tunnel remplace l'app officielle d'AirVPN par une petite
 app claire, et prépare aussi les configs de tes autres machines (NAS, téléphone).
 
-<p align="center"><img src="docs/linux.png" width="700" alt="Tunnel sur Linux : connecté en Suisse, puis export d'une config"></p>
+<p align="center"><img src="docs/linux.png" width="700" alt="Tunnel sur Linux : connecté au Royaume-Uni avec le classement des pays, puis l'onglet des serveurs perso"></p>
 
 - **Une seule config pour tous les pays.** Pas besoin d'en générer une par serveur.
-- **Le serveur le moins chargé est choisi pour toi**, dans chaque pays.
+- **Le meilleur serveur est choisi pour toi**, selon la distance et la place libre
+  ([comment](#comment-le-meilleur-serveur-est-choisi)). Tu peux aussi trier par débit, charge ou ping.
+- **Tes propres serveurs** : l'accès à ta maison par ta Freebox, en même temps qu'AirVPN (Linux).
+- **Connexion à l'allumage du PC**, si tu l'actives dans le menu (Linux).
 - **Tes autres machines** : bloc Docker prêt pour Gluetun, QR code pour le téléphone, fichier
   `.conf`, ou fichier protégé par mot de passe pour un ami.
 - **Se met à jour tout seul** à l'ouverture.
@@ -56,12 +59,38 @@ lui ([détails](https://developer.android.com/developer-verification)).
 **Pour un NAS avec Gluetun**, ajoute sa config, choisis le pays et le port réservé sur AirVPN, puis
 **Copier pour Gluetun**.
 
+**Pour ta Freebox**, active son serveur WireGuard (Freebox OS, Paramètres, Serveur VPN), crée un
+utilisateur, télécharge sa config, puis ajoute-la dans l'onglet **Perso**. Par défaut, seul le
+réseau de la maison passe par là. Un réglage permet d'y faire passer tout le trafic.
+
+**Avec Rethink sur Android**, qui bloque les applis : Android n'accepte qu'un VPN à la fois, donc
+Tunnel et Rethink ne peuvent pas tourner ensemble. Scanne plutôt le QR code du téléphone dans
+Rethink (**Configure > Proxy > Setup WireGuard**), qui fera les deux.
+
 Une config ne sert qu'à une machine à la fois. Si deux machines partagent la même, elles se
 coupent la connexion l'une l'autre.
 
+## Comment le meilleur serveur est choisi
+
+Sur Linux, le tri **Recommandé** estime le temps nécessaire pour charger une page lourde (25 Mo) à
+travers chaque serveur, et classe du plus rapide au plus lent :
+
+> 20 allers-retours (le ping) + 25 Mo ÷ débit libre, plafonné à 1 Gbit/s
+
+- **La distance.** Chaque échange fait l'aller-retour jusqu'au serveur : plus le ping est haut, plus
+  tout ralentit. Il est mesuré depuis ta connexion, un serveur par ville, VPN coupé.
+- **La place libre.** Un serveur saturé partage son débit entre tous. Un soir de décembre 2026, 121
+  serveurs AirVPN sur 250 dépassaient 90 % de charge. La Belgique, toute proche de la France, avait
+  31 Mbit/s libres sur son meilleur serveur, contre 6 400 à Londres.
+- **Le plafond.** Au-delà de 1 Gbit/s libre, en avoir plus ne change rien pour une connexion
+  normale : c'est alors le plus proche qui gagne.
+
+AirVPN additionne l'envoi et la réception dans ses chiffres. Tunnel affiche la moitié, ce dont tu
+profites vraiment. Un serveur qui ne répond pas est évité pendant 10 minutes.
+
 ## Sécurité
 
-**Ce qui sort de ta machine.** L'app contacte `airvpn.org` (liste des serveurs, vérification que tu
+**Ce qui sort de ta machine.** L'app contacte AirVPN (liste des serveurs, ping, vérification que tu
 passes bien par eux) et `github.com` (mises à jour). Pas de compte, pas de pistage, pas de serveur
 à nous.
 
@@ -74,6 +103,8 @@ rien ne sort en clair. Sur Linux, tout est bloqué pendant un changement de pays
 
 - *Couper Internet si le VPN s'arrête* (menu, Linux) garde le blocage même si le VPN est coupé
   depuis les réglages du bureau. Le réseau local reste joignable.
+- *Se connecter à l'allumage du PC* agit une fois la session ouverte : les toutes premières secondes
+  ne passent pas encore par le VPN.
 - Sur Android, c'est le système qui s'en charge : **Réglages > Couper Internet sans VPN** ouvre le
   bon écran. Active-le pour ne rien laisser passer pendant un changement de pays.
 

@@ -7,7 +7,7 @@ arch=(any)
 url="https://github.com/Loucaslbp/tunnel"
 license=(custom)
 depends=(python python-gobject python-cryptography gtk4 libadwaita libsecret libnm networkmanager
-         qrencode hicolor-icon-theme)
+         qrencode iputils hicolor-icon-theme)
 optdepends=('kwallet: trousseau de clés sous KDE'
             'gnome-keyring: trousseau de clés sous GNOME'
             'noto-fonts-emoji: drapeaux des pays')

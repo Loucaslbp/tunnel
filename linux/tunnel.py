@@ -16,12 +16,14 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unicodedata
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import gi
@@ -40,6 +42,7 @@ CLE_AIRVPN = "PyLCXAQT8KkM4T+dUsOQfn+Ub3pGxfGlxkIApuig+hk="  # la même sur tous
 
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "tunnel"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "tunnel"
+ALLUMAGE = CONFIG.parent / f"autostart/{APP_ID}.desktop"  # sa présence = option activée
 
 PAYS = {
     "at": "Autriche", "au": "Australie", "be": "Belgique", "bg": "Bulgarie", "br": "Brésil",
@@ -62,10 +65,11 @@ class Erreur(Exception):
 _CLE = re.compile(r"[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=")
 
 
-def lire_conf(texte):
+def _lire_wireguard(texte):
     """Lit un .conf et ne garde que les champs connus, tous validés.
 
     Les commandes PostUp, PreDown, etc. qu'un fichier piégé pourrait contenir sont ignorées.
+    Renvoie (champs, adresse du serveur, réseaux à joindre).
     """
     refus = Erreur("Ce fichier n'est pas une config WireGuard complète.")
     if len(texte) > 20_000:
@@ -86,23 +90,50 @@ def lire_conf(texte):
     def liste(nom):
         return [x.strip() for x in brut.get(nom, "").split(",") if x.strip()]
 
+    hote, _, port = brut.get("peer.endpoint", "").rpartition(":")
     try:
         adresses = [ipaddress.ip_interface(a) for a in liste("interface.address")]
         dns = [ipaddress.ip_address(d) for d in liste("interface.dns")]
-        mtu = int(brut.get("interface.mtu", 1320))
+        reseaux = [ipaddress.ip_network(r, strict=False) for r in liste("peer.allowedips")]
+        mtu, port = int(brut.get("interface.mtu", 0)), int(port)
     except ValueError:
         raise refus from None
     privee, serveur = brut.get("interface.privatekey", ""), brut.get("peer.publickey", "")
     partagee = brut.get("peer.presharedkey", "")
-    if not (_CLE.fullmatch(privee) and _CLE.fullmatch(serveur) and 1280 <= mtu <= 1500
-            and (not partagee or _CLE.fullmatch(partagee))
+    if not (_CLE.fullmatch(privee) and _CLE.fullmatch(serveur) and (not mtu or 1280 <= mtu <= 1500)
+            and (not partagee or _CLE.fullmatch(partagee)) and 1 <= port <= 65535
+            and re.fullmatch(r"\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]{1,253}", hote)
             and any(a.version == 4 for a in adresses)):
         raise refus
-    if serveur != CLE_AIRVPN and ".airdns.org:" not in brut.get("peer.endpoint", "").lower():
-        raise Erreur("Ce fichier ne vient pas d'AirVPN.")
-    return {"cle_privee": privee, "cle_partagee": partagee, "cle_serveur": serveur,
-            "adresses": [str(a) for a in adresses],
-            "dns": [str(d) for d in dns] or ["10.128.0.1"], "mtu": mtu}
+    champs = {"cle_privee": privee, "cle_partagee": partagee, "cle_serveur": serveur,
+              "adresses": [str(a) for a in adresses], "dns": [str(d) for d in dns], "mtu": mtu}
+    return champs, f"{hote}:{port}", [str(r) for r in reseaux]
+
+
+def lire_conf(texte):
+    """Une config AirVPN. Le serveur indiqué ne compte pas : les clés marchent sur tous."""
+    champs, point, _ = _lire_wireguard(texte)
+    if champs["cle_serveur"] != CLE_AIRVPN and ".airdns.org:" not in point.lower():
+        raise Erreur("Ce fichier ne vient pas d'AirVPN. Pour ton propre serveur (Freebox, NAS…), "
+                     "utilise l'onglet Perso.")
+    return {**champs, "dns": champs["dns"] or ["10.128.0.1"], "mtu": champs["mtu"] or 1320}
+
+
+def lire_conf_perso(texte):
+    """Une config vers son propre serveur, une Freebox par exemple."""
+    champs, point, reseaux = _lire_wireguard(texte)
+    return {**champs, "mtu": champs["mtu"] or 1420, "point": point,
+            "reseaux": [r for r in reseaux if not r.endswith("/0")]}
+
+
+def lire_reseaux(texte):
+    """« 192.168.1.0/24, 10.0.0.0/8 » → liste vérifiée, ou None si c'est mal écrit."""
+    try:
+        reseaux = [ipaddress.ip_network(r.strip(), strict=False)
+                   for r in texte.split(",") if r.strip()]
+    except ValueError:
+        return None
+    return [str(r) for r in reseaux] if reseaux and all(r.prefixlen for r in reseaux) else None
 
 
 def cle_publique(privee):
@@ -204,7 +235,7 @@ def ecrire_prive(chemin, texte):
 def charger_etat():
     """Réglages sans aucun secret : noms des appareils, favoris, dernier serveur."""
     etat = {"appareils": [], "pc": None, "favoris": [], "serveur": None, "maj_auto": True,
-            "coupe_circuit": False}
+            "coupe_circuit": False, "perso": [], "tri": "conseil"}
     chemin = CONFIG / "tunnel.json"
     try:
         etat.update(json.loads(chemin.read_text(encoding="utf-8")))
@@ -221,6 +252,19 @@ def charger_etat():
 def sauver_etat(etat):
     CONFIG.mkdir(parents=True, exist_ok=True, mode=0o700)
     ecrire_prive(CONFIG / "tunnel.json", json.dumps(etat, ensure_ascii=False, indent=1))
+
+
+def regler_allumage(actif):
+    """Lance ou non Tunnel avec la session, par le mécanisme standard des bureaux Linux."""
+    if not actif:
+        return ALLUMAGE.unlink(missing_ok=True)
+    commande = shutil.which("tunnel-vpn")
+    if not commande:
+        raise Erreur("Cette option a besoin de l'app installée par son paquet.")
+    ALLUMAGE.parent.mkdir(parents=True, exist_ok=True)
+    ALLUMAGE.write_text(
+        "[Desktop Entry]\nType=Application\nName=Tunnel\nComment=Connexion VPN à l'allumage\n"
+        f"Exec={commande} --allumage\nIcon={APP_ID}\n", encoding="utf-8")
 
 
 class Trousseau:
@@ -277,7 +321,9 @@ def trier_serveurs(brut):
             if s["health"] != "ok" or not re.fullmatch(r"[a-z]{2}", code):
                 continue
             serveur = {"nom": str(s["public_name"]), "ville": str(s["location"]), "ip": ip,
-                       "charge": int(s["currentload"]), "code": code}
+                       "charge": int(s["currentload"]), "code": code,
+                       # AirVPN additionne envoi et réception : la moitié profite à l'utilisateur
+                       "libre": max(int(s.get("bw_max", 0)) - int(s.get("bw", 0)), 0) // 2}
         except (KeyError, ValueError, TypeError, AttributeError):
             continue
         p = pays.setdefault(code, {"code": code, "en": str(s["country_name"]), "serveurs": [],
@@ -307,6 +353,93 @@ def liste_pays():
             return {}, False
 
 
+TRIS = (("conseil", "Recommandé"), ("nom", "Nom"), ("debit", "Débit libre"),
+        ("charge", "Charge"), ("ping", "Ping"))
+DEBIT_UTILE = 1000  # Mbit/s : au-delà, une connexion normale ne profite plus du débit en plus
+PING_INCONNU = 100  # ms
+
+
+def ville(serveur):
+    """Les serveurs d'une même ville ont le même ping : on n'en mesure qu'un."""
+    return f"{serveur['code']}/{serveur['ville']}"
+
+
+def note(serveur, ms):
+    """Temps estimé, en secondes, pour charger une page lourde (25 Mo). Le plus petit gagne.
+
+    20 allers-retours (le ping compte autant de fois), plus le transfert dans le débit libre.
+    Un serveur proche mais saturé perd donc contre un serveur un peu plus loin mais libre.
+    """
+    debit = max(min(serveur["libre"], DEBIT_UTILE), 1)
+    return 20 * (PING_INCONNU if ms is None else ms) / 1000 + 200 / debit
+
+
+def qualite(serveur, ms):
+    """Verdict lisible, avec sa couleur : (texte, style)."""
+    n = note(serveur, ms)
+    if n < 0.9:
+        return "Excellent", "success"
+    if n < 1.6:
+        return "Bon", "success"
+    if n < 3:
+        return "Moyen", "warning"
+    return ("Saturé" if 200 / max(serveur["libre"], 1) > n / 2 else "Loin"), "error"
+
+
+def cle_tri(serveur, tri, pings):
+    ms = pings.get(ville(serveur))
+    if tri == "debit":
+        return -serveur["libre"]
+    if tri == "charge":
+        return serveur["charge"]
+    if tri == "ping":
+        return (float("inf") if ms is None else ms), serveur["charge"]
+    return note(serveur, ms)
+
+
+def meilleur_serveur(pays, tri, pings, evites=()):
+    """Le serveur utilisé quand on clique sur un pays. Évite ceux qui viennent d'échouer."""
+    choix = [s for s in pays["serveurs"] if s["nom"] not in evites] or pays["serveurs"]
+    return min(choix, key=lambda s: cle_tri(s, tri, pings))
+
+
+def ecrire_debit(mbits):
+    return f"{mbits / 1000:.1f} Gbit/s".replace(".", ",") if mbits >= 1000 else f"{mbits} Mbit/s"
+
+
+def mesurer_pings(cibles):
+    """Temps de réponse en millisecondes : {ville: ms}. N'a de sens que hors VPN."""
+    def mesurer(ip):
+        try:
+            r = subprocess.run(["ping", "-n", "-q", "-c", "3", "-i", "0.3", "-W", "1", ip],
+                               capture_output=True, text=True, timeout=8,
+                               env={**os.environ, "LC_ALL": "C"})
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        m = re.search(r"= ([\d.]+)/", r.stdout)
+        return round(float(m[1])) if m else None
+    with ThreadPoolExecutor(12) as equipe:
+        mesures = dict(zip(cibles, equipe.map(mesurer, cibles.values())))
+    return {v: ms for v, ms in mesures.items() if ms is not None}
+
+
+def pings_connus():
+    """Les derniers pings mesurés, et leur âge en secondes."""
+    try:
+        d = json.loads((CACHE / "pings.json").read_text(encoding="utf-8"))
+        return {str(v): int(ms) for v, ms in d["pings"].items()}, max(time.time() - d["heure"], 0)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}, float("inf")
+
+
+def retenir_pings(pings):
+    try:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        ecrire_prive(CACHE / "pings.json", json.dumps({"heure": time.time(), "pings": pings}))
+    except OSError:
+        pass
+
+
 def verifier_ip():
     """Demande à AirVPN s'il nous voit passer par lui. None = pas de réponse."""
     for essai in range(5):
@@ -330,6 +463,8 @@ class Reseau:
     """
     TUNNEL, INTERFACE = "Tunnel (AirVPN)", "tunnel-airvpn"
     GARDE, INTERFACE_GARDE = "Tunnel (coupe-circuit)", "tunnel-garde"
+    # Serveurs perso : accès à leur réseau en plus du reste, ou tout le trafic à la place d'AirVPN
+    ACCES, TOUT, INTERFACE_PERSO = "Tunnel, accès à ", "Tunnel, tout par ", "tunnel-perso"
     MARQUE = 0x7E11          # posée sur les paquets chiffrés, seuls autorisés à sortir
     TABLE_GARDE = 0x7E12
     ACTIF = NM.ActiveConnectionState.ACTIVATED
@@ -361,14 +496,39 @@ class Reseau:
         ac = self._active(self.TUNNEL)
         return ac is not None and ac.get_state() == self.ACTIF
 
+    def perso(self):
+        """Le serveur perso connecté : (nom, tout le trafic ?), ou None."""
+        for ac in self.client.get_active_connections():
+            for debut in (self.ACCES, self.TOUT):
+                if ac.get_id().startswith(debut) and ac.get_state() == self.ACTIF:
+                    return ac.get_id()[len(debut):], debut == self.TOUT
+        return None
+
+    def en_ligne(self):
+        return self.client.get_state() in (NM.State.CONNECTED_SITE, NM.State.CONNECTED_GLOBAL)
+
     def bloque(self):
-        """La garde est là, mais pas le tunnel : Internet est coupé."""
-        return self._active(self.GARDE) is not None and not self.connecte()
+        """La garde est là, mais plus aucun tunnel qui prend tout : Internet est coupé."""
+        return (self._active(self.GARDE) is not None and not self.connecte()
+                and not (self.perso() or (None, False))[1])
 
     def autres(self):
-        """Les autres VPN actifs, qui peuvent se disputer les routes avec nous."""
+        """Les VPN ouverts sans Tunnel, qui peuvent se disputer les routes avec nous."""
         return [ac.get_id() for ac in self.client.get_active_connections()
-                if ac.get_connection_type() in ("wireguard", "vpn") and ac.get_id() != self.TUNNEL]
+                if ac.get_connection_type() in ("wireguard", "vpn") and ac.get_id() != self.TUNNEL
+                and not ac.get_id().startswith((self.ACCES, self.TOUT))]
+
+    def deja_sur(self, reseaux):
+        """Le Wi-Fi ou le câble est-il déjà dans un de ces réseaux ? Renvoie lequel, ou None."""
+        cibles = [r for r in map(ipaddress.ip_network, reseaux) if r.version == 4]
+        for d in self.client.get_devices():
+            if d.get_device_type() in (NM.DeviceType.ETHERNET, NM.DeviceType.WIFI):
+                ip4 = d.get_ip4_config()
+                for a in ip4.get_addresses() if ip4 else []:
+                    for r in cibles:
+                        if ipaddress.ip_address(a.get_address()) in r:
+                            return str(r)
+        return None
 
     # ---- Profils
 
@@ -385,7 +545,7 @@ class Reseau:
     def _reglages_ip(adresses, dns, priorite):
         """Réglages IPv4 et IPv6. Priorité DNS négative : seuls les DNS du VPN sont utilisés."""
         for famille, reglage in ((4, NM.SettingIP4Config.new()), (6, NM.SettingIP6Config.new())):
-            reglage.props.method, reglage.props.dns_priority = "manual", priorite
+            reglage.props.dns_priority = priorite
             for a in map(ipaddress.ip_interface, adresses):
                 if a.version == famille:
                     reglage.add_address(NM.IPAddress.new(
@@ -394,6 +554,7 @@ class Reseau:
             for d in map(ipaddress.ip_address, dns):
                 if d.version == famille:
                     reglage.add_dns(str(d))
+            reglage.props.method = "manual" if reglage.get_num_addresses() else "disabled"
             if reglage.get_num_dns():
                 reglage.add_dns_search("~")
             yield famille, reglage
@@ -409,28 +570,48 @@ class Reseau:
             raise Erreur(f"NetworkManager refuse cette config : {e.message}") from None
         return profil
 
-    def profil_tunnel(self, champs, serveur):
+    @staticmethod
+    def _wireguard(champs, point, reseaux, marque):
         pair = NM.WireGuardPeer.new()
         ok = pair.set_public_key(champs["cle_serveur"], False)
         if champs["cle_partagee"]:
             ok &= pair.set_preshared_key(champs["cle_partagee"], False)
             pair.set_preshared_key_flags(NM.SettingSecretFlags.NONE)
-        ok &= pair.set_endpoint(f"{serveur['ip']}:{PORT}", False)
-        ok &= pair.append_allowed_ip("0.0.0.0/0", False) and pair.append_allowed_ip("::/0", False)
+        ok &= pair.set_endpoint(point, False)
+        for r in reseaux:
+            ok &= pair.append_allowed_ip(r, False)
         pair.set_persistent_keepalive(15)
         if not ok:
             raise Erreur("La config de cet appareil est abîmée.")
         wg = NM.SettingWireGuard.new()
         wg.props.private_key, wg.props.mtu = champs["cle_privee"], champs["mtu"]
-        wg.props.fwmark = self.MARQUE
+        wg.props.fwmark = marque
         wg.append_peer(pair)
+        return wg
+
+    def _profil_complet(self, nom, interface, champs, point):
+        """Un tunnel qui prend tout le trafic."""
         adresses = list(champs["adresses"])
         if not any(":" in a for a in adresses):
             # Config sans IPv6 : on l'attire quand même dans le tunnel, où il est bloqué,
             # au lieu de le laisser sortir hors du VPN.
             adresses.append("fd00:7475:6e6e:656c::2/128")
-        return self._assembler(self._base(self.TUNNEL, "wireguard", self.INTERFACE), wg,
+        return self._assembler(self._base(nom, "wireguard", interface),
+                               self._wireguard(champs, point, ("0.0.0.0/0", "::/0"), self.MARQUE),
                                *(r for _, r in self._reglages_ip(adresses, champs["dns"], -200)))
+
+    def profil_tunnel(self, champs, serveur):
+        return self._profil_complet(self.TUNNEL, self.INTERFACE, champs, f"{serveur['ip']}:{PORT}")
+
+    def profil_perso(self, champs, nom, reseaux, tout):
+        if tout:
+            return self._profil_complet(self.TOUT + nom, self.INTERFACE_PERSO, champs, champs["point"])
+        # Accès simple : seulement les routes demandées, et on ne touche pas aux DNS.
+        reglages = [r for _, r in self._reglages_ip(champs["adresses"], [], 0)]
+        for r in reglages:
+            r.props.never_default = True
+        return self._assembler(self._base(self.ACCES + nom, "wireguard", self.INTERFACE_PERSO),
+                               self._wireguard(champs, champs["point"], reseaux, 0), *reglages)
 
     def profil_garde(self, champs):
         reglages = []
@@ -505,8 +686,18 @@ class Reseau:
             self._quand(etat, fini, "NetworkManager met trop de temps à couper la connexion.")
         self.client.deactivate_connection_async(ac, None, coupe)
 
-    def connecter(self, champs, serveur, coupe_circuit, fini):
-        tunnel, garde = self.profil_tunnel(champs, serveur), self.profil_garde(champs)
+    def _fermer_tous(self, debuts, fini):
+        """Ferme, l'une après l'autre, les connexions dont le nom commence ainsi."""
+        ac = next((ac for ac in self.client.get_active_connections()
+                   if ac.get_id().startswith(debuts)), None)
+        if ac is None:
+            return fini(None)
+        self.fermer(ac.get_id(), lambda erreur: fini(erreur) if erreur
+                    else self._fermer_tous(debuts, fini))
+
+    def _remplacer(self, profil, champs, a_fermer, coupe_circuit, fini):
+        """Ouvre un tunnel qui prend tout, à la place de celui en cours, sans rien laisser fuir."""
+        garde = self.profil_garde(champs)
 
         def ouvert(erreur):
             if erreur or coupe_circuit:
@@ -514,21 +705,57 @@ class Reseau:
             self.fermer(self.GARDE, fini)
 
         def place_libre(erreur):
-            fini(erreur) if erreur else self._ouvrir(tunnel, ouvert)
+            fini(erreur) if erreur else self._ouvrir(profil, ouvert)
 
         def garde_prete(erreur):
-            fini(erreur) if erreur else self.fermer(self.TUNNEL, place_libre)
+            fini(erreur) if erreur else self._fermer_tous(a_fermer, place_libre)
 
+        perso = self.perso()
         if self._active(self.GARDE):
             garde_prete(None)
-        elif self._active(self.TUNNEL) or coupe_circuit:
+        elif coupe_circuit or self._active(self.TUNNEL) or (perso and perso[1]):
             self._ouvrir(garde, garde_prete)
         else:
-            place_libre(None)
+            garde_prete(None)
+
+    def connecter(self, champs, serveur, coupe_circuit, fini):
+        """AirVPN. Un accès perso déjà ouvert reste en place."""
+        self._remplacer(self.profil_tunnel(champs, serveur), champs, (self.TUNNEL, self.TOUT),
+                        coupe_circuit, fini)
+
+    def connecter_perso(self, champs, nom, reseaux, tout, coupe_circuit, fini):
+        profil = self.profil_perso(champs, nom, reseaux, tout)
+        if tout:
+            return self._remplacer(profil, champs, (self.TUNNEL, self.TOUT, self.ACCES),
+                                   coupe_circuit, fini)
+        # Accès simple, en plus d'AirVPN s'il tourne. Il remplace l'autre serveur perso.
+        self.deconnecter_perso(lambda erreur: fini(erreur) if erreur
+                               else self._ouvrir(profil, fini))
+
+    def deconnecter_perso(self, fini):
+        def ferme(erreur):
+            # Si le perso prenait tout le trafic, la garde n'a plus rien à protéger.
+            fini(erreur) if erreur or self._active(self.TUNNEL) else self.fermer(self.GARDE, fini)
+        perso = self.perso()
+        self._fermer_tous((self.ACCES, self.TOUT), ferme if perso and perso[1] else fini)
 
     def deconnecter(self, fini):
-        self.fermer(self.TUNNEL, lambda erreur: fini(erreur) if erreur
-                    else self.fermer(self.GARDE, fini))
+        """Coupe ce qui prend tout le trafic. Un simple accès perso reste ouvert."""
+        self._fermer_tous((self.TUNNEL, self.TOUT), lambda erreur: fini(erreur) if erreur
+                          else self.fermer(self.GARDE, fini))
+
+    @classmethod
+    def perso_repond(cls):
+        """Attend un premier paquet du serveur perso. WireGuard ne dit rien s'il ne répond pas."""
+        compteur = Path(f"/sys/class/net/{cls.INTERFACE_PERSO}/statistics/rx_bytes")
+        for _ in range(40):
+            try:
+                if int(compteur.read_text()):
+                    return True
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.25)
+        return False
 
 
 # ================================================================ Interface
@@ -582,7 +809,7 @@ def page_defilante(espace, *elements):
 
 class Fenetre(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="Tunnel", default_width=470, default_height=740,
+        super().__init__(application=app, title="Tunnel", default_width=560, default_height=760,
                          width_request=360, height_request=480)
         self.etat = charger_etat()
         self.pays = {}
@@ -591,13 +818,20 @@ class Fenetre(Adw.ApplicationWindow):
         self.occupe = None      # texte de l'action en cours
         self.relancer = False
         self.reseau = None
+        self.pings, self.age_pings = pings_connus()  # par ville, mesurés hors VPN
+        self.evites = {}        # nom du serveur sans réponse : heure de l'échec
+        self.muet = False       # le serveur perso connecté n'a pas répondu
+        self.discret = False    # lancé à l'allumage du PC, sans fenêtre
+        self.apres_verif = None  # à appeler une fois la connexion vérifiée
+        self.maj_en_cours = False
 
         self.pile = Adw.ViewStack()
         self.pile.add_titled_with_icon(self._page_pc(), "pc", "Ce PC", "computer-symbolic")
         self.pile.add_titled_with_icon(self._page_appareils(), "appareils", "Appareils",
                                        "drive-multidisk-symbolic")
-        tete = Adw.HeaderBar(title_widget=Adw.ViewSwitcher(
-            stack=self.pile, policy=Adw.ViewSwitcherPolicy.WIDE))
+        self.pile.add_titled_with_icon(self._page_perso(), "perso", "Perso", "user-home-symbolic")
+        onglets = Adw.ViewSwitcher(stack=self.pile, policy=Adw.ViewSwitcherPolicy.WIDE)
+        tete = Adw.HeaderBar(title_widget=onglets)
         tete.pack_start(self._menu())
         self.conflit = Adw.Banner(button_label="Couper l'autre")
         self.conflit.connect("button-clicked", lambda *_: self.couper_autres())
@@ -608,7 +842,15 @@ class Fenetre(Adw.ApplicationWindow):
             vue.add_top_bar(barre)
         self.toasts = Adw.ToastOverlay(child=self.pile)
         vue.set_content(self.toasts)
+        onglets_bas = Adw.ViewSwitcherBar(stack=self.pile)
+        vue.add_bottom_bar(onglets_bas)
         self.set_content(vue)
+        etroit = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 540sp"))
+        titre = Adw.WindowTitle(title="Tunnel")
+        for signal, haut, bas in (("apply", titre, True), ("unapply", onglets, False)):
+            etroit.connect(signal, lambda _b, haut=haut, bas=bas:
+                           (tete.set_title_widget(haut), onglets_bas.set_reveal(bas)))
+        self.add_breakpoint(etroit)
 
         try:
             self.reseau = Reseau(self.reseau_change)
@@ -620,6 +862,7 @@ class Fenetre(Adw.ApplicationWindow):
         if self.etat["maj_auto"]:
             self.chercher_maj()
         self.connect("notify::is-active", lambda *_: self._revient())
+        GLib.timeout_add_seconds(300, self._toutes_les_5_min)
 
     # ---------------------------------------------------------------- Outils
 
@@ -627,6 +870,7 @@ class Fenetre(Adw.ApplicationWindow):
         menu = Gio.Menu()
         menu.append("Actualiser les serveurs", "win.actualiser")
         menu.append("Couper Internet si le VPN s'arrête", "win.coupe-circuit")
+        menu.append("Se connecter à l'allumage du PC", "win.allumage")
         maj = Gio.Menu()
         maj.append("Chercher une mise à jour", "win.maj")
         maj.append("Mises à jour automatiques", "win.maj-auto")
@@ -651,8 +895,20 @@ class Fenetre(Adw.ApplicationWindow):
                     suite()
             a.connect("change-state", change)
             self.add_action(a)
+        a = Gio.SimpleAction.new_stateful("allumage", None, GLib.Variant("b", ALLUMAGE.exists()))
+        a.connect("change-state", self._allumage_change)
+        self.add_action(a)
         return Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, primary=True,
                               tooltip_text="Menu")
+
+    def _allumage_change(self, action, valeur):
+        try:
+            regler_allumage(valeur.get_boolean())
+        except (Erreur, OSError) as e:
+            return self.alerte("Option non modifiée", str(e))
+        action.set_state(valeur)
+        if valeur.get_boolean():
+            self.dire("À l'allumage, Tunnel choisira le meilleur serveur et se connectera.")
 
     def _coupe_circuit_change(self):
         if self.connecte():
@@ -711,7 +967,10 @@ class Fenetre(Adw.ApplicationWindow):
     # ---------------------------------------------------------------- Mises à jour
 
     def chercher_maj(self, demande=False):
+        self.maj_en_cours = True
+
         def fini(res, err):
+            self.maj_en_cours = False
             if err:
                 if demande:
                     self.alerte("Mise à jour impossible", "GitHub ne répond pas, ou le fichier "
@@ -743,8 +1002,8 @@ class Fenetre(Adw.ApplicationWindow):
         Adw.AboutDialog(
             application_name="Tunnel", application_icon=APP_ID, version=lanceur.VERSION,
             developer_name="Loucaslbp", website=SITE, issue_url=f"{SITE}/issues",
-            comments="Pas de compte, pas de pistage. L'app contacte airvpn.org (serveurs et "
-                     "vérification) et github.com (mises à jour), rien d'autre.\n\n"
+            comments="Pas de compte, pas de pistage. L'app contacte AirVPN (serveurs, "
+                     "vérification, ping) et github.com (mises à jour), rien d'autre.\n\n"
                      "Projet indépendant, sans lien avec AirVPN.").present(self)
 
     # ---------------------------------------------------------------- Onglet « Ce PC »
@@ -759,16 +1018,90 @@ class Fenetre(Adw.ApplicationWindow):
         haut = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_bottom=8)
         for w in (self.icone, self.titre, self.detail, self.gros):
             haut.append(w)
-        self.cherche = Gtk.SearchEntry(placeholder_text="Chercher un pays ou une ville")
+        self.cherche = Gtk.SearchEntry(placeholder_text="Chercher un pays ou une ville",
+                                       hexpand=True)
         self.cherche.connect("search-changed", lambda *_: self.liste.invalidate_filter())
         self.liste = boite_liste("Aucun pays à afficher")
         self.liste.set_filter_func(
             lambda l: simple(self.cherche.get_text().strip()) in getattr(l, "mots", ""))
-        return page_defilante(12, haut, self.cherche, self.liste)
+        self.tri = Gtk.DropDown(model=Gtk.StringList.new([nom for _, nom in TRIS]),
+                                tooltip_text="Trier les pays")
+        codes = [code for code, _ in TRIS]
+        self.tri.set_selected(codes.index(self.etat["tri"]) if self.etat["tri"] in codes else 0)
+        self.tri.connect("notify::selected", lambda *_: self.trier(codes[self.tri.get_selected()]))
+        outils = Gtk.Box(spacing=8)
+        for w in (self.cherche, self.tri,
+                  bouton("dialog-information-symbolic", "Comment c'est choisi ?", self.expliquer)):
+            outils.append(w)
+        return page_defilante(12, haut, outils, self.liste)
 
-    def moins_charge(self):
-        europe = [p for p in self.pays.values() if p["europe"]]
-        return min(europe, key=lambda p: p["serveurs"][0]["charge"], default=None)
+    def expliquer(self):
+        self.alerte("Comment le meilleur serveur est choisi", (
+            "Tunnel estime le temps qu'il faudrait pour charger une page lourde (25 Mo) à travers "
+            "chaque serveur, puis classe du plus rapide au plus lent.\n\n"
+            "La distance : chaque échange fait l'aller-retour jusqu'au serveur. Plus il est loin, "
+            "plus tout ralentit. C'est le ping.\n\n"
+            "La place libre : un serveur saturé partage son débit entre tous. Le plus proche n'est "
+            "donc pas toujours le meilleur.\n\n"
+            "Au-delà de 1 Gbit/s libre, en avoir encore plus n'apporte rien à une connexion "
+            "normale : à ce stade, c'est le plus proche qui gagne.\n\n"
+            "Un serveur qui ne répond pas est évité pendant 10 minutes. Le ping est mesuré quand le "
+            "VPN est coupé, sinon il serait faux."))
+
+    def trier(self, tri):
+        self.etat["tri"] = tri
+        self.sauver()
+        self.dessiner_pays()
+        if tri == "ping" and not self.pings and self.reseau_occupe():
+            self.dire("Déconnecte-toi pour mesurer le ping : à travers le VPN, il serait faux.")
+        self.mesurer()
+
+    def mesurer(self, force=False, suite=lambda: None):
+        """Ping d'un serveur par ville, une fois par heure au plus. Jamais à travers un VPN."""
+        if self.reseau_occupe() or not self.pays or getattr(self, "mesure", False) \
+                or (self.age_pings < 3600 and not force):
+            return suite()
+        self.mesure = True
+
+        def fini(pings, _err):
+            self.mesure = False
+            if pings and not self.reseau_occupe():  # VPN ouvert entre-temps : mesures faussées
+                self.pings, self.age_pings = pings, 0
+                retenir_pings(pings)
+                self.dessiner_pays()
+            suite()
+        cibles = {}
+        for p in self.pays.values():
+            for s in p["serveurs"]:  # du moins chargé au plus chargé
+                cibles.setdefault(ville(s), s["ip"])
+        en_fond(lambda: mesurer_pings(cibles), fini)
+
+    def meilleur(self, pays):
+        self.evites = {n: t for n, t in self.evites.items() if time.monotonic() - t < 600}
+        return meilleur_serveur(pays, self.etat["tri"], self.pings, self.evites)
+
+    def rang(self, pays):
+        """Place du pays selon le tri choisi : le plus petit d'abord."""
+        return 0 if self.etat["tri"] == "nom" \
+            else cle_tri(self.meilleur(pays), self.etat["tri"], self.pings)
+
+    def mesure_de(self, pays):
+        s, tri = self.meilleur(pays), self.etat["tri"]
+        ms = self.pings.get(ville(s))
+        ping = f"{ms} ms" if ms is not None else "ping non mesuré"
+        libre = f"{ecrire_debit(s['libre'])} libres"
+        if tri == "conseil":
+            return f"{s['ville']}, {ping}, {libre}"
+        n = len(pays["serveurs"])
+        return f"{n} serveur{'s' * (n > 1)}, " + {"debit": libre, "ping": ping}.get(
+            tri, f"{s['charge']} % de charge")
+
+    def conseille(self):
+        """Le pays mis en avant selon le tri. Sans ping mesuré, on reste en Europe."""
+        choix = [p for p in self.pays.values() if self.pings or p["europe"]]
+        tri = self.etat["tri"] if self.etat["tri"] != "nom" else "conseil"
+        return min(choix, default=None, key=lambda p: cle_tri(meilleur_serveur(
+            p, tri, self.pings, self.evites), tri, self.pings))
 
     def dessiner_pays(self):
         self.liste.remove_all()
@@ -783,18 +1116,21 @@ class Fenetre(Adw.ApplicationWindow):
             self.liste.append(l)
             return l
 
-        p = self.moins_charge()
+        tri = self.etat["tri"]
+        p = self.conseille()
         if p:
-            s = p["serveurs"][0]
-            ligne("⚡", "Le moins chargé en Europe", f"{p['nom']}, {s['charge']} % de charge",
-                  "le moins charge en europe rapide", s)
+            titre = {"debit": "Le plus de débit libre", "charge": "Le moins chargé",
+                     "ping": "Le plus proche"}.get(tri, "Recommandé pour toi")
+            ligne("⚡", titre, f"{p['nom']}, {self.mesure_de(p)}", titre + " rapide", self.meilleur(p))
         ici = (self.etat["serveur"] or {}).get("code") if self.connecte() else None
-        for p in sorted(self.pays.values(), key=lambda p: (p["code"] not in favoris,
+        for p in sorted(self.pays.values(), key=lambda p: (p["code"] not in favoris, self.rang(p),
                                                            simple(p["nom"]))):
-            s, n, code = p["serveurs"][0], len(p["serveurs"]), p["code"]
-            l = ligne(drapeau(code), p["nom"],
-                      f"{n} serveur{'s' * (n > 1)}, {s['charge']} % de charge",
+            s, code = self.meilleur(p), p["code"]
+            l = ligne(drapeau(code), p["nom"], self.mesure_de(p),
                       " ".join([p["nom"], p["en"], *(x["ville"] for x in p["serveurs"])]), s)
+            if tri == "conseil":
+                verdict, couleur = qualite(s, self.pings.get(ville(s)))
+                l.add_suffix(Gtk.Label(label=verdict, css_classes=[couleur, "caption-heading"]))
             if code == ici:
                 l.add_suffix(Gtk.Image(icon_name="object-select-symbolic", css_classes=["success"],
                                        tooltip_text="Connecté"))
@@ -812,6 +1148,16 @@ class Fenetre(Adw.ApplicationWindow):
 
     def connecte(self):
         return self.reseau is not None and self.reseau.connecte()
+
+    def tout_par(self):
+        """Nom du serveur perso qui prend tout le trafic, ou None."""
+        perso = self.reseau.perso() if self.reseau else None
+        return perso[0] if perso and perso[1] else None
+
+    def reseau_occupe(self):
+        """Le trafic passe-t-il déjà par un tunnel, ou est-il bloqué ?"""
+        return self.reseau is not None and (self.connecte() or self.reseau.bloque()
+                                            or self.tout_par() is not None)
 
     def dessiner_etat(self):
         s, style = self.etat["serveur"], ""
@@ -832,6 +1178,10 @@ class Fenetre(Adw.ApplicationWindow):
             else:
                 icone, titre, couleur = "network-vpn-symbolic", "Connecté", "dim-label"
                 detail = f"{lieu}\nVérification en cours…"
+            texte, style = "Déconnecter", "destructive-action"
+        elif self.tout_par():
+            icone, titre, couleur = "user-home-symbolic", f"Connecté à {self.tout_par()}", "dim-label"
+            detail = "Tout ton trafic passe par ce serveur, pas par AirVPN."
             texte, style = "Déconnecter", "destructive-action"
         elif self.reseau is not None and self.reseau.bloque():
             icone, titre, couleur = "dialog-warning-symbolic", "Internet bloqué", "warning"
@@ -854,17 +1204,17 @@ class Fenetre(Adw.ApplicationWindow):
         self.gros.set_css_classes([c for c in ("pill", style) if c])
 
     def basculer(self):
-        if self.connecte() or self.reseau.bloque():
+        if self.reseau_occupe():
             self.occuper("Déconnexion…")
             self.reseau.deconnecter(self.action_finie)
         elif not self.appareil_pc():
             self.ajouter("PCP", pour_pc=True)
         else:
-            s, moins = self.etat["serveur"], self.moins_charge()
+            s, conseil = self.etat["serveur"], self.conseille()
             if s and s["code"] in self.pays:
-                s = self.pays[s["code"]]["serveurs"][0]
-            elif not s and moins:
-                s = moins["serveurs"][0]
+                s = self.meilleur(self.pays[s["code"]])
+            elif not s and conseil:
+                s = self.meilleur(conseil)
             if s:
                 self.aller(s)
             else:
@@ -896,10 +1246,12 @@ class Fenetre(Adw.ApplicationWindow):
     def occuper(self, texte):
         self.occupe, self.ip, self.ip_a = texte, None, 0
         self.dessiner_etat()
+        self.dessiner_perso()
 
     def action_finie(self, erreur):
         self.occupe = None
         if erreur:
+            self.present()  # au cas où on tournait sans fenêtre
             self.alerte("Ça n'a pas marché", erreur)
         self.reseau_change()
 
@@ -916,6 +1268,7 @@ class Fenetre(Adw.ApplicationWindow):
         elif not self.ip_a:
             self.verifier()
         self.dessiner_etat()
+        self.dessiner_perso()
         ici = self.connecte() and self.etat["serveur"]
         if ici != getattr(self, "coche", None):  # évite de redessiner la liste pour rien
             self.coche = ici
@@ -930,6 +1283,11 @@ class Fenetre(Adw.ApplicationWindow):
             self.verif = False
             if self.connecte() and not self.occupe:
                 self.ip, self.ip_a = res, time.monotonic()
+                if res is None and self.etat["serveur"]:
+                    self.evites[self.etat["serveur"]["nom"]] = self.ip_a
+                suite, self.apres_verif = self.apres_verif, None
+                if suite:
+                    suite(bool(res) and res.get("airvpn") is True)
                 self.dessiner_etat()
         en_fond(verifier_ip, recu)
 
@@ -950,15 +1308,77 @@ class Fenetre(Adw.ApplicationWindow):
                 self.action_finie(erreur)
         suivant()
 
-    def actualiser(self):
+    def actualiser(self, discret=False, suite=lambda: None):
+        """Recharge la liste. AirVPN met ses chiffres à jour toutes les 5 minutes."""
         def fini(res, _err):
             pays, frais = res or ({}, False)
-            if pays:
+            if pays and (frais or not self.pays):
                 self.pays = pays
                 self.dessiner_pays()
-            if not frais:
+            if not frais and not discret:
                 self.dire("airvpn.org ne répond pas : liste des serveurs pas à jour.")
+            self.mesurer(force=not discret and bool(pays), suite=suite)
         en_fond(liste_pays, fini)
+
+    def _toutes_les_5_min(self):
+        if self.is_active() and not self.occupe:
+            self.actualiser(discret=True)
+        return True
+
+    # ---------------------------------------------------------------- À l'allumage du PC
+
+    def allumage(self):
+        """Lancé avec la session, sans fenêtre : se connecte au mieux, prévient, puis se retire.
+
+        NetworkManager garde le tunnel ouvert ensuite. En cas de souci, la fenêtre s'affiche.
+        """
+        self.discret = True
+        if self.reseau is None or not self.appareil_pc():
+            return self.present()
+        if self.reseau_occupe():
+            return self._se_retirer()
+        limite = time.monotonic() + 120
+
+        def quand_en_ligne():
+            if self.reseau.en_ligne():
+                self.actualiser(discret=True, suite=lambda: self._essayer_allumage(3))
+            elif time.monotonic() > limite:
+                self.present()
+            else:
+                return True
+            return False
+        if quand_en_ligne():
+            GLib.timeout_add_seconds(1, quand_en_ligne)
+
+    def recommande(self):
+        """Le meilleur serveur de tous les pays. Sans ping mesuré, on reste en Europe."""
+        return min((s for p in self.pays.values() if self.pings or p["europe"]
+                    for s in p["serveurs"] if s["nom"] not in self.evites),
+                   key=lambda s: note(s, self.pings.get(ville(s))), default=None)
+
+    def _essayer_allumage(self, essais):
+        serveur = self.recommande()
+        if serveur is None or not essais or self.occupe:
+            return self.present()
+
+        def bilan(protege):
+            if not protege:
+                return self._essayer_allumage(essais - 1)  # le serveur muet est maintenant évité
+            avis = Gio.Notification.new("Tu es protégé")
+            avis.set_body(f"{PAYS.get(serveur['code'], serveur['ville'])}, {serveur['ville']} "
+                          f"({serveur['nom']})")
+            self.get_application().send_notification("allumage", avis)
+            self._se_retirer()
+        self.apres_verif = bilan
+        self.aller(serveur)
+
+    def _se_retirer(self):
+        """Quitte, sauf si la fenêtre a été ouverte entre-temps. Laisse finir la mise à jour."""
+        def partir():
+            if self.discret and not self.maj_en_cours:
+                self.get_application().quit()
+            return self.discret and self.maj_en_cours
+        GLib.timeout_add_seconds(1, partir)
 
     # ---------------------------------------------------------------- Onglet « Appareils »
 
@@ -989,12 +1409,17 @@ class Fenetre(Adw.ApplicationWindow):
             self.appareils.append(l)
 
     def ajouter(self, propose, pour_pc=False):
+        self.choisir_conf("Choisis le fichier d'AirVPN", lire_conf,
+                          lambda champs, chemin: self.nommer(champs, chemin, propose, pour_pc))
+
+    def choisir_conf(self, titre, lire, suite):
+        """Demande un fichier, le lit avec lire(texte), puis appelle suite(champs, chemin)."""
         filtres = Gio.ListStore.new(Gtk.FileFilter)
-        filtre = Gtk.FileFilter(name="Configs WireGuard (.conf, .tunnel)")
-        for motif in ("*.conf", "*.tunnel"):
+        filtre = Gtk.FileFilter(name="Configs WireGuard (.conf, .txt, .tunnel)")
+        for motif in ("*.conf", "*.txt", "*.tunnel"):
             filtre.add_pattern(motif)
         filtres.append(filtre)
-        choix = Gtk.FileDialog(title="Choisis le fichier d'AirVPN", filters=filtres)
+        choix = Gtk.FileDialog(title=titre, filters=filtres)
         dl = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
         if dl:
             choix.set_initial_folder(Gio.File.new_for_path(dl))
@@ -1004,16 +1429,16 @@ class Fenetre(Adw.ApplicationWindow):
                 chemin = Path(d.open_finish(res).get_path() or "")
             except GLib.Error:
                 return  # fenêtre fermée
-            self.importer(chemin, propose, pour_pc)
+            self.importer(chemin, lire, suite)
         choix.open(self, None, choisi)
 
-    def importer(self, chemin, propose, pour_pc):
+    def importer(self, chemin, lire, suite):
         try:
             if chemin.stat().st_size > 100_000:
                 raise Erreur("Ce fichier est trop gros pour être une config.")
             texte = chemin.read_text(encoding="utf-8")
             if chemin.suffix != ".tunnel":
-                return self.nommer(lire_conf(texte), chemin, propose, pour_pc)
+                return suite(lire(texte), chemin)
         except UnicodeDecodeError:
             return self.alerte("Fichier refusé", "Ce fichier n'est pas une config WireGuard.")
         except (Erreur, OSError) as e:
@@ -1025,12 +1450,19 @@ class Fenetre(Adw.ApplicationWindow):
 
         def ouvrir():
             mdp = champ.get_text()
-            en_fond(lambda: lire_conf(dechiffrer(texte, mdp)), lambda champs, err:
-                    self.alerte("Fichier refusé", err) if err
-                    else self.nommer(champs, chemin, propose, pour_pc))
+            en_fond(lambda: lire(dechiffrer(texte, mdp)), lambda champs, err:
+                    self.alerte("Fichier refusé", err) if err else suite(champs, chemin))
         d = self.demander("Fichier protégé", "Entre le mot de passe donné par l'expéditeur.",
                           "Ouvrir", ouvrir, liste, pret=False)
         champ.connect("changed", lambda *_: d.set_response_enabled("oui", bool(champ.get_text())))
+
+    def effacer_fichier(self, chemin):
+        """Supprime le .conf d'origine. Renvoie de quoi compléter le message affiché."""
+        try:
+            chemin.unlink()
+            return ""
+        except OSError:
+            return " Fichier d'origine non supprimé."
 
     def nommer(self, champs, chemin, propose, pour_pc):
         publique = cle_publique(champs["cle_privee"])
@@ -1063,15 +1495,10 @@ class Fenetre(Adw.ApplicationWindow):
                 if ici.get_active():
                     self.etat["pc"] = a["id"]
                 self.sauver()
-                message = f"{a['nom']} est enregistré."
-                if efface.get_active():
-                    try:
-                        chemin.unlink()
-                    except OSError:
-                        message += " Fichier d'origine non supprimé."
+                reste = self.effacer_fichier(chemin) if efface.get_active() else ""
                 self.dessiner_appareils()
                 self.dessiner_etat()
-                self.dire(message)
+                self.dire(f"{a['nom']} est enregistré.{reste}")
             en_fond(lambda: Trousseau.ranger(a["id"], a["nom"], champs), range_)
         d = self.demander("Nouvel appareil", None, "Enregistrer", ajouter, liste, pret=libre())
         nom.connect("changed", lambda *_: d.set_response_enabled("oui", libre()))
@@ -1099,8 +1526,9 @@ class Fenetre(Adw.ApplicationWindow):
                                                  simple(self.pays[c]["nom"])))
         pays = Adw.ComboRow(title="Pays", model=Gtk.StringList.new(
             [f"{drapeau(c)}  {self.pays[c]['nom']}" for c in codes]))
-        if a["pays"] in codes:
-            pays.set_selected(codes.index(a["pays"]))
+        propose = a["pays"] or (self.etat["serveur"] or {}).get("code")
+        if propose in codes:
+            pays.set_selected(codes.index(propose))
         port = Adw.EntryRow(title="Port réservé pour les torrents (facultatif)", text=a["port"],
                             input_purpose=Gtk.InputPurpose.DIGITS)
         propre = re.sub(r"[^\w-]+", "-", a["nom"]).strip("-").lower()[:12] or "appareil"
@@ -1170,7 +1598,9 @@ class Fenetre(Adw.ApplicationWindow):
             d.add_response("ok", "Fermer")
             d.present(self)
 
-        reglages = Adw.PreferencesGroup()
+        reglages = Adw.PreferencesGroup(
+            title="Config à exporter", description="Pour l'autre machine. Ne change rien à la "
+                                                   "connexion de ce PC.")
         reglages.add(pays)
         reglages.add(port)
         sorties = Adw.PreferencesGroup(
@@ -1216,23 +1646,187 @@ class Fenetre(Adw.ApplicationWindow):
             page.add(groupe)
         dialogue.present(self)
 
+    # ---------------------------------------------------------------- Onglet « Perso »
+
+    def _page_perso(self):
+        aide = Gtk.Label(label="Tes propres serveurs WireGuard, comme celui de ta Freebox, pour "
+                               "retrouver ton réseau de la maison quand tu es ailleurs. "
+                               "Ça marche en même temps qu'AirVPN.",
+                         wrap=True, xalign=0, css_classes=["dim-label"])
+        self.persos = boite_liste("Aucun serveur perso")
+        plus = Gtk.Button(label="Ajouter un serveur", halign=Gtk.Align.CENTER,
+                          css_classes=["pill", "suggested-action"])
+        plus.connect("clicked", lambda *_: self.choisir_conf(
+            "Choisis le fichier WireGuard de ton serveur", lire_conf_perso, self.ajouter_perso))
+        ou = Gtk.Label(label="Freebox : Freebox OS, Paramètres, Serveur VPN, WireGuard, puis "
+                             "télécharge la config de ton utilisateur.",
+                       wrap=True, justify=Gtk.Justification.CENTER, css_classes=["dim-label", "caption"])
+        return page_defilante(16, aide, self.persos, plus, ou)
+
+    def dessiner_perso(self):
+        self.persos.remove_all()
+        actif = (self.reseau.perso() if self.reseau else None) or (None, False)
+        for p in self.etat["perso"]:
+            connecte = actif[0] == p["nom"]
+            ou = "Tout le trafic" if p["tout"] else f"Réseau {', '.join(p['reseaux'])}"
+            etat = "" if not connecte else "Ne répond pas. " if self.muet else "Connecté. "
+            l = Adw.ActionRow(title=GLib.markup_escape_text(p["nom"]), subtitle=etat + ou)
+            l.add_prefix(Gtk.Image(icon_name="user-home-symbolic", css_classes=(
+                ["warning"] if self.muet else ["success"]) if connecte else []))
+            inter = Gtk.Switch(active=connecte, valign=Gtk.Align.CENTER, sensitive=not self.occupe
+                               and self.reseau is not None, tooltip_text=f"Connecter {p['nom']}")
+            inter.connect("state-set", lambda _i, voulu, p=p: self.basculer_perso(p, voulu) or True)
+            l.add_suffix(bouton("document-edit-symbolic", f"Régler {p['nom']}",
+                                lambda p=p: self.regler_perso(p)))
+            l.add_suffix(bouton("user-trash-symbolic", f"Supprimer {p['nom']}",
+                                lambda p=p: self.supprimer_perso(p)))
+            l.add_suffix(inter)
+            l.set_activatable_widget(inter)
+            self.persos.append(l)
+
+    def _fiche_perso(self, titre, p, dns, suite, fichier=False):
+        """Boîte de réglages. suite(nom, réseaux, tout, effacer le fichier ?) à la validation."""
+        nom = Adw.EntryRow(title="Nom", text=p["nom"])
+        reseaux = Adw.EntryRow(title="Réseau à joindre", text=", ".join(p["reseaux"]))
+        tout = Adw.SwitchRow(title="Tout faire passer par ce serveur", active=p["tout"] and dns,
+                             subtitle="Remplace AirVPN" if dns
+                             else "Impossible : le fichier n'indique pas de DNS", sensitive=dns)
+        efface = Adw.SwitchRow(title="Supprimer le fichier d'origine",
+                               subtitle="Il contient ta clé en clair")
+        liste = boite_liste()
+        for l in (nom, reseaux, tout, *([efface] if fichier else [])):
+            liste.append(l)
+
+        def pret():
+            t = nom.get_text().strip()
+            return bool(t) and all(x["nom"] != t or x["id"] == p.get("id")
+                                   for x in self.etat["perso"]) \
+                and (tout.get_active() or lire_reseaux(reseaux.get_text()) is not None)
+        d = self.demander(titre, None, "Enregistrer", lambda: suite(
+            nom.get_text().strip(), lire_reseaux(reseaux.get_text()) or [], tout.get_active(),
+            efface.get_active()), liste, pret=pret())
+
+        def change(*_):
+            reseaux.set_sensitive(not tout.get_active())
+            d.set_response_enabled("oui", pret())
+        nom.connect("changed", change)
+        reseaux.connect("changed", change)
+        tout.connect("notify::active", change)
+        change()
+
+    def ajouter_perso(self, champs, chemin):
+        publique = cle_publique(champs["cle_privee"])
+        jumeau = next((p["nom"] for p in self.etat["perso"] if p["cle_publique"] == publique), None)
+        if jumeau:
+            return self.alerte("Déjà ajouté", f"Cette config est déjà là, sous le nom « {jumeau} ».")
+        propose = {"nom": "Freebox" if all(x["nom"] != "Freebox" for x in self.etat["perso"])
+                   else "Maison", "reseaux": champs["reseaux"] or ["192.168.1.0/24"], "tout": False}
+
+        def ajouter(nom, reseaux, tout, effacer):
+            p = {"id": uuid.uuid4().hex, "nom": nom, "cle_publique": publique,
+                 "reseaux": reseaux, "tout": tout, "dns": bool(champs["dns"])}
+
+            def range_(_res, err):
+                if err:
+                    return self.alerte("Clé non enregistrée", err)
+                self.etat["perso"].append(p)
+                self.sauver()
+                reste = self.effacer_fichier(chemin) if effacer else ""
+                self.dessiner_perso()
+                self.dire(f"{nom} est enregistré.{reste}")
+            en_fond(lambda: Trousseau.ranger(p["id"], nom, champs), range_)
+        self._fiche_perso("Nouveau serveur", propose, bool(champs["dns"]), ajouter, fichier=True)
+
+    def regler_perso(self, p):
+        if self.perso_actif(p):
+            return self.dire(f"Déconnecte {p['nom']} avant de le modifier.")
+
+        def modifier(nom, reseaux, tout, _efface):
+            p.update(nom=nom, reseaux=reseaux or p["reseaux"], tout=tout)
+            self.sauver()
+            self.dessiner_perso()
+        self._fiche_perso(f"Régler {p['nom']}", p, p["dns"], modifier)
+
+    def perso_actif(self, p):
+        actif = self.reseau.perso() if self.reseau else None
+        return actif is not None and actif[0] == p["nom"]
+
+    def supprimer_perso(self, p):
+        if self.perso_actif(p):
+            return self.dire(f"Déconnecte {p['nom']} avant de le supprimer.")
+
+        def oui():
+            def efface(_res, err):
+                if err:
+                    return self.alerte("Suppression impossible", err)
+                self.etat["perso"].remove(p)
+                self.sauver()
+                self.dessiner_perso()
+            en_fond(lambda: Trousseau.effacer(p["id"]), efface)
+        self.demander(f"Supprimer {p['nom']} ?", "Sa clé est effacée de ce PC. Le serveur, lui, "
+                      "n'est pas modifié.", "Supprimer", oui, danger=True)
+
+    def basculer_perso(self, p, voulu):
+        if self.occupe or voulu == self.perso_actif(p):
+            return
+        if not voulu:
+            self.occuper(f"Déconnexion de {p['nom']}…")
+            return self.reseau.deconnecter_perso(self.action_finie)
+        ici = self.reseau.deja_sur(p["reseaux"])
+        if not ici:
+            return self.connecter_perso(p)
+        self.dessiner_perso()  # l'interrupteur revient en place si on annule
+        self.demander("Tu es peut-être déjà chez toi", f"Ce PC est déjà sur le réseau {ici}. "
+                      f"Si c'est ta maison, tu n'as pas besoin de {p['nom']}, et te connecter peut "
+                      "couper l'accès à tes appareils.", "Connecter quand même",
+                      lambda: self.connecter_perso(p))
+
+    def connecter_perso(self, p):
+        self.occuper(f"Connexion à {p['nom']}…")
+        self.muet = False
+
+        def cle_lue(champs, err):
+            if err:
+                return self.action_finie(err)
+            try:
+                self.reseau.connecter_perso(champs, p["nom"], p["reseaux"], p["tout"],
+                                            self.etat["coupe_circuit"], ouvert)
+            except Erreur as e:
+                self.action_finie(str(e))
+
+        def ouvert(erreur):
+            self.action_finie(erreur)
+            if not erreur:
+                en_fond(Reseau.perso_repond, repond)
+
+        def repond(oui, _err):
+            if self.perso_actif(p) and not oui:
+                self.muet = True
+                self.dire(f"{p['nom']} ne répond pas. Vérifie qu'il est allumé et accessible.")
+            self.dessiner_perso()
+        en_fond(lambda: Trousseau.lire(p["id"]), cle_lue)
+
 
 class Appli(Adw.Application):
-    def __init__(self):
+    def __init__(self, allumage):
         super().__init__(application_id=APP_ID)
-        self.fenetre = None
+        self.fenetre, self.a_l_allumage = None, allumage
 
     def do_activate(self):
-        if not self.fenetre:
+        premiere = self.fenetre is None
+        if premiere:
             self.fenetre = Fenetre(self)
             GLib.timeout_add(1500, lambda: lanceur.demarrage_ok() and False)
+        if premiere and self.a_l_allumage:
+            return self.fenetre.allumage()
+        self.fenetre.discret = False
         self.fenetre.present()
 
 
 def lancer():
     GLib.set_prgname(APP_ID)
     GLib.set_application_name("Tunnel")
-    appli = Appli()
+    appli = Appli("--allumage" in sys.argv[1:])
     resultat = appli.run(None)
     if appli.fenetre and appli.fenetre.relancer:
         return lanceur.RELANCER

@@ -88,14 +88,53 @@ for i, nom in enumerate("AB", 1):
     """)
     subprocess.Popen(["ip", "netns", "exec", f"srv{nom}", sys.executable,
                       str(Path(__file__).with_name("faux_serveur.py")), nom])
+# La « Freebox » : un serveur WireGuard perso, avec un réseau de maison derrière.
+BOX_PRIVEE, BOX_PC = sh("wg genkey"), sh("wg genkey")
+BOX_PUBLIQUE, BOX_PC_PUBLIQUE = sh("wg pubkey", BOX_PRIVEE), sh("wg pubkey", BOX_PC)
+FREEBOX = f"""[Interface]
+PrivateKey = {BOX_PC}
+Address = 192.168.27.65/32
+DNS = 192.168.77.10
+MTU = 1360
+
+[Peer]
+PublicKey = {BOX_PUBLIQUE}
+Endpoint = 203.0.113.3:33125
+AllowedIPs = 0.0.0.0/0, 192.168.27.64/27, 192.168.77.0/24
+PersistentKeepalive = 0
+"""
+(WG / "box").write_text(BOX_PRIVEE)
+sh(f"""
+ip netns add box
+ip -n net link add versBox type veth peer name eth0 netns box
+ip -n net addr add 10.9.3.1/24 dev versBox; ip -n net link set versBox up
+ip -n net route add 203.0.113.3/32 via 10.9.3.2
+ip -n box link set lo up; ip -n box addr add 10.9.3.2/24 dev eth0
+ip -n box link set eth0 up; ip -n box route add default via 10.9.3.1
+ip -n box addr add 203.0.113.3/32 dev lo; ip -n box addr add 192.168.77.10/24 dev lo
+ip -n box link add wg0 type wireguard
+ip netns exec box wg set wg0 listen-port 33125 private-key /etc/wireguard/box \
+    peer {BOX_PC_PUBLIQUE} allowed-ips 192.168.27.65/32
+ip -n box addr add 192.168.27.94/27 dev wg0; ip -n box link set wg0 up mtu 1360
+""")
+subprocess.Popen(["ip", "netns", "exec", "box", sys.executable,
+                  str(Path(__file__).with_name("faux_serveur.py")), "H", "192.168.77.10", "192.168.27."])
+# Les serveurs A et B donnent accès au reste d'Internet, comme de vrais serveurs VPN.
+for nom in "AB":
+    sh(f"ip netns exec srv{nom} sysctl -qw net.ipv4.ip_forward=1")
+    sh(f"ip netns exec srv{nom} nft -f -", """table ip sortie { chain p {
+        type nat hook postrouting priority 100; oifname "eth0" masquerade } }""")
+(WG / "box").unlink()
 (WG / "psk").unlink()
 (WG / "srv").unlink()
 # La sonde : tout paquet du PC autre que WireGuard vers A ou B (et que la découverte de voisins)
 sh("ip netns exec net nft -f -", """
 table inet sonde {
   counter fuites { }
+  counter directs { }
   chain c { type filter hook prerouting priority -300;
     iifname "pc" ip daddr { 203.0.113.1, 203.0.113.2 } udp dport 1637 accept
+    iifname "pc" ip daddr 203.0.113.3 udp dport 33125 counter name directs accept
     iifname "pc" meta l4proto ipv6-icmp accept
     iifname "pc" ip daddr 198.51.100.1 meta l4proto icmp accept
     iifname "pc" counter name fuites drop
@@ -107,13 +146,21 @@ sh("ip route add default via 198.51.100.1; ip -6 route add default via 2001:db8:
 Path("/etc/resolv.conf").write_text("nameserver 198.51.100.53\n")
 
 
+def compteur(nom):
+    return int(sh(f"ip netns exec net nft list counter inet sonde {nom}").split("packets")[1].split()[0])
+
+
 def fuites():
-    return int(sh("ip netns exec net nft list counter inet sonde fuites").split("packets")[1].split()[0])
+    return compteur("fuites")
 
 
-def serveur_joint(delai=1.0):
+def remettre_a_zero():
+    sh("ip netns exec net nft reset counters")
+
+
+def serveur_joint(delai=1.0, adresse="10.128.0.1"):
     try:
-        with socket.create_connection(("10.128.0.1", 80), delai) as s:
+        with socket.create_connection((adresse, 80), delai) as s:
             return s.recv(1).decode()
     except OSError:
         return None
@@ -190,7 +237,7 @@ print("Connexion au serveur A", flush=True)
 faire(reseau.connecter, champs, A, False)
 ok(attendre_serveur("A", 15) is not None, "le serveur A répond dans le tunnel")
 ok(reseau.connecte(), "l'app se voit connectée")
-sh("ip netns exec net nft reset counter inet sonde fuites")
+remettre_a_zero()
 for cible in ("8.8.8.8", "-6 2001:4860:4860::8888"):
     famille, ip = ("-6", cible.split()[1]) if " " in cible else ("-4", cible)
     ok("tunnel-airvpn" in sh(f"ip {famille} route get {ip}"), f"{ip} passe par le tunnel")
@@ -228,14 +275,14 @@ ok(not subprocess.run(["grep", "-rlF", PC_PRIVEE, "/run"], capture_output=True, 
 
 print("Config sans IPv6", flush=True)
 faire(reseau.connecter, T.lire_conf(CONF.replace(f", {V6}", "")), A, False)
-sh("ip netns exec net nft reset counter inet sonde fuites")
+remettre_a_zero()
 time.sleep(1)
 ok(attendre_serveur("A", 15) is not None and fuites() == 0, "IPv6 bloqué au lieu de fuir")
 faire(reseau.deconnecter)
 
 print("Coupe-circuit", flush=True)
 faire(reseau.connecter, champs, A, True)
-sh("ip netns exec net nft reset counter inet sonde fuites")
+remettre_a_zero()
 ok(attendre_serveur("A", 5) is not None, "connecté, avec la garde en place")
 sh(f"nmcli connection down '{T.Reseau.TUNNEL}'")  # comme depuis les réglages de GNOME
 time.sleep(2)
@@ -252,8 +299,75 @@ ok(attendre_serveur("B", 5) is not None and fuites() == 0, "reconnexion depuis l
 faire(reseau.deconnecter)
 time.sleep(1)
 ok(fuites() > 0 and not Path("/sys/class/net/tunnel-garde").exists(), "Internet débloqué")
+
+MAISON = "192.168.77.10"
+box = T.lire_conf_perso(FREEBOX)
+
+
+def maison():
+    fin = time.monotonic() + 8
+    while time.monotonic() < fin:
+        if serveur_joint(0.5, MAISON) == "H":
+            return True
+    return False
+
+
+print("Serveur perso : accès à la maison seulement", flush=True)
+ok(serveur_joint(0.5, MAISON) is None, "sans connexion, la maison est injoignable")
+faire(reseau.connecter_perso, box, "Freebox", box["reseaux"], False, False)
+ok(maison() and reseau.perso() == ("Freebox", False), "la maison répond")
+ok(T.Reseau.perso_repond(), "l'app voit que le serveur répond")
+ok("tunnel-perso" not in sh("ip route get 8.8.8.8"), "le reste du trafic ne passe pas par la maison")
+ok(reseau.deja_sur(["198.51.100.0/24"]) == "198.51.100.0/24" and not reseau.deja_sur(box["reseaux"]),
+   "l'app sait si on est déjà sur le réseau")
+
+print("Maison et AirVPN en même temps", flush=True)
+faire(reseau.connecter, champs, A, False)
+remettre_a_zero()
+ok(attendre_serveur("A", 5) is not None and maison(), "les deux répondent")
+time.sleep(1)
+ok(fuites() == 0 and compteur("directs") == 0, "tout passe par AirVPN, même le tunnel de la maison")
+with socket.create_connection((MAISON, 81), 5) as gros:  # gros transfert : la taille des paquets va-t-elle ?
+    recu = 0
+    while morceau := gros.recv(65536):
+        recu += len(morceau)
+ok(recu == 3_000_000, "3 Mo reçus à travers les deux tunnels")
+ok(reseau.autres() == [], "pas de fausse alerte de conflit")
+faire(reseau.deconnecter)
+ok(maison() and not reseau.connecte(), "AirVPN coupé, la maison répond toujours")
+faire(reseau.deconnecter_perso)
+ok(reseau.perso() is None and serveur_joint(0.5, MAISON) is None, "maison déconnectée")
+
+print("Tout le trafic par la maison", flush=True)
+faire(reseau.connecter, champs, A, False)
+remettre_a_zero()
+faire(reseau.connecter_perso, box, "Freebox", box["reseaux"], True, False)
+ok(maison() and reseau.perso() == ("Freebox", True) and not reseau.connecte(), "la maison remplace AirVPN")
+for famille, ip in (("-4", "8.8.8.8"), ("-6", "2001:4860:4860::8888")):
+    ok("tunnel-perso" in sh(f"ip {famille} route get {ip}"), f"{ip} passe par la maison")
+ok(sh("getent ahostsv4 essai.exemple").startswith(MAISON), "les noms sont résolus par la maison")
+ok(fuites() == 0, "aucune fuite pendant le passage d'AirVPN à la maison")
+faire(reseau.connecter, champs, B, False)
+ok(attendre_serveur("B", 5) is not None and reseau.perso() is None and fuites() == 0,
+   "retour à AirVPN sans fuite")
+faire(reseau.deconnecter)
+
+print("Tout par la maison, avec le coupe-circuit", flush=True)
+faire(reseau.connecter_perso, box, "Freebox", box["reseaux"], True, True)
+remettre_a_zero()
+ok(maison() and not reseau.bloque(), "connecté, avec la garde en place")
+sh("nmcli connection down 'Tunnel, tout par Freebox'")
+time.sleep(1)
+GLib.timeout_add(500, boucle.quit)
+boucle.run()
+ok(reseau.bloque() and fuites() == 0, "arrêté de l'extérieur : bloqué, sans fuite")
+faire(reseau.deconnecter)
+ok(not reseau.bloque() and not Path("/sys/class/net/tunnel-garde").exists(), "Internet débloqué")
+trouve = subprocess.run(["grep", "-rlF", "-e", BOX_PC, "/etc", "/var", "/root", "/run"],
+                        capture_output=True, text=True).stdout.split()
+ok(not trouve, f"aucune clé perso laissée derrière {trouve}")
 stop.set()
 
 subprocess.run("pkill NetworkManager; ip netns pids srvA | xargs -r kill; "
-               "ip netns pids srvB | xargs -r kill; ip link del wan0", shell=True)
+               "ip netns pids srvB | xargs -r kill; ip netns pids box | xargs -r kill; ip link del wan0", shell=True)
 print("Tunnel : tout est bon.", flush=True)
