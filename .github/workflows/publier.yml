@@ -1,0 +1,47 @@
+# À chaque modification envoyée sur main : construit, essaie pour de vrai, signe, publie.
+# Le numéro de version vient du compteur de ce fichier : ne pas le renommer, sinon le
+# compteur repart à 1 et les mises à jour s'arrêtent.
+name: Publier
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publier-${{ github.ref }}
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.systeme }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - systeme: fedora
+            image: fedora:latest
+          - systeme: cachyos
+            image: archlinux:latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Construire, installer, essayer
+        run: |
+          sudo modprobe wireguard
+          version="$(cat VERSION).$GITHUB_RUN_NUMBER"
+          docker run --rm --privileged -v "$PWD:/depot" -w /depot ${{ matrix.image }} \
+            bash -c "command -v bash >/dev/null; outils/paquet.sh $version"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: linux-${{ matrix.systeme }}
+          path: sortie/
+          if-no-files-found: ignore

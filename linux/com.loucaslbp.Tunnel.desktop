@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Tunnel
+Comment=Gérer AirVPN simplement
+Exec=/usr/bin/tunnel-vpn
+Icon=com.loucaslbp.Tunnel
+Categories=Network;
+Keywords=vpn;airvpn;wireguard;gluetun;
+StartupNotify=true

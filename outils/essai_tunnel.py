@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Banc d'essai du tunnel, en root dans un conteneur privilégié, avec le paquet installé.
+
+Monte un petit Internet de poche : deux serveurs WireGuard (A et B, même clé, comme chez
+AirVPN) et une sonde qui compte tout ce qui sort du PC hors du tunnel.
+"""
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+INSTALLE = "/usr/share/tunnel-vpn"
+sys.path.insert(0, INSTALLE)
+import tunnel as T  # noqa: E402
+from gi.repository import GLib  # noqa: E402
+
+
+def sh(commande, entree=None):
+    r = subprocess.run(commande, shell=True, input=entree, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"ÉCHEC : {commande}\n{r.stdout}{r.stderr}")
+    return r.stdout.strip()
+
+
+def ok(condition, texte):
+    print(("  ok    " if condition else "  ÉCHEC ") + texte, flush=True)
+    if not condition:
+        for c in ("ip -br addr", "ip rule", "ip -6 rule", "nmcli device", "cat /etc/resolv.conf",
+                  "ip netns exec net nft list ruleset", "tail -40 /tmp/nm.log"):
+            print(f"--- {c}\n{subprocess.run(c, shell=True, capture_output=True, text=True).stdout}")
+        sys.exit(1)
+
+
+# ---------------------------------------------------------------- Le petit Internet
+
+SRV_PRIVEE, PC_PRIVEE, PARTAGEE = sh("wg genkey"), sh("wg genkey"), sh("wg genpsk")
+SRV_PUBLIQUE, PC_PUBLIQUE = sh("wg pubkey", SRV_PRIVEE), sh("wg pubkey", PC_PRIVEE)
+V4, V6 = "10.150.1.2/32", "fd7d:76ee:e68f:a993::2/128"
+CONF = f"""[Interface]
+Address = {V4}, {V6}
+PrivateKey = {PC_PRIVEE}
+MTU = 1320
+DNS = 10.128.0.1, fd7d:76ee:e68f:a993::1
+
+[Peer]
+PublicKey = {SRV_PUBLIQUE}
+PresharedKey = {PARTAGEE}
+Endpoint = nl3.vpn.airdns.org:1637
+AllowedIPs = 0.0.0.0/0, ::/0
+PersistentKeepalive = 15
+"""
+
+sh("""
+sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0
+ip netns add net
+ip link add wan0 type veth peer name pc netns net
+ip addr add 198.51.100.2/24 dev wan0; ip -6 addr add 2001:db8:1::2/64 dev wan0 nodad
+ip link set wan0 up
+ip -n net addr add 198.51.100.1/24 dev pc; ip -n net -6 addr add 2001:db8:1::1/64 dev pc nodad
+ip -n net link set pc up; ip -n net link set lo up
+ip netns exec net sysctl -qw net.ipv4.ip_forward=1
+""")
+Path("/tmp/psk").write_text(PARTAGEE)
+Path("/tmp/srv").write_text(SRV_PRIVEE)
+for i, nom in enumerate("AB", 1):
+    sh(f"""
+    ip netns add srv{nom}
+    ip -n net link add vers{nom} type veth peer name eth0 netns srv{nom}
+    ip -n net addr add 10.9.{i}.1/24 dev vers{nom}; ip -n net link set vers{nom} up
+    ip -n net route add 203.0.113.{i}/32 via 10.9.{i}.2
+    ip -n srv{nom} link set lo up; ip -n srv{nom} addr add 10.9.{i}.2/24 dev eth0
+    ip -n srv{nom} link set eth0 up; ip -n srv{nom} route add default via 10.9.{i}.1
+    ip -n srv{nom} addr add 203.0.113.{i}/32 dev lo
+    ip -n srv{nom} link add wg0 type wireguard
+    ip netns exec srv{nom} wg set wg0 listen-port 1637 private-key /tmp/srv \
+        peer {PC_PUBLIQUE} preshared-key /tmp/psk allowed-ips {V4},{V6}
+    ip -n srv{nom} addr add 10.128.0.1/10 dev wg0
+    ip -n srv{nom} -6 addr add fd7d:76ee:e68f:a993::1/64 dev wg0 nodad
+    ip -n srv{nom} link set wg0 up mtu 1320; ip -n srv{nom} route add 10.150.1.2/32 dev wg0
+    """)
+    subprocess.Popen(["ip", "netns", "exec", f"srv{nom}", sys.executable, "-c", f"""
+import socketserver
+class R(socketserver.BaseRequestHandler):
+    def handle(self): self.request.sendall(b"{nom}")
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+socketserver.ThreadingTCPServer(("10.128.0.1", 80), R).serve_forever()"""])
+# La sonde : tout paquet du PC autre que WireGuard vers A ou B (et que la découverte de voisins)
+sh("ip netns exec net nft -f -", """
+table inet sonde {
+  counter fuites { }
+  chain c { type filter hook prerouting priority -300;
+    iifname "pc" ip daddr { 203.0.113.1, 203.0.113.2 } udp dport 1637 accept
+    iifname "pc" meta l4proto ipv6-icmp accept
+    iifname "pc" counter name fuites drop
+  }
+}""")
+subprocess.run("umount /etc/resolv.conf; ip route del default; ip -6 route del default",
+               shell=True, stderr=subprocess.DEVNULL)
+sh("ip route add default via 198.51.100.1; ip -6 route add default via 2001:db8:1::1")
+Path("/etc/resolv.conf").write_text("nameserver 198.51.100.53\n")
+
+
+def fuites():
+    return int(sh("ip netns exec net nft list counter inet sonde fuites").split("packets")[1].split()[0])
+
+
+def serveur_joint(delai=1.0):
+    try:
+        with socket.create_connection(("10.128.0.1", 80), delai) as s:
+            return s.recv(1).decode()
+    except OSError:
+        return None
+
+
+def attendre_serveur(nom, maxi):
+    debut = time.monotonic()
+    while time.monotonic() - debut < maxi:
+        if serveur_joint(0.3) == nom:
+            return time.monotonic() - debut
+    return None
+
+
+def bavarder(stop):
+    """Un PC bavard : envoie sans arrêt des paquets IPv4 et IPv6 vers Internet."""
+    sondes = [(socket.socket(f, socket.SOCK_DGRAM), a) for f, a in (
+        (socket.AF_INET, ("192.0.2.99", 9999)), (socket.AF_INET6, ("2001:db8:ffff::1", 9999)))]
+    while not stop.is_set():
+        for s, a in sondes:
+            try:
+                s.sendto(b"x", a)
+            except OSError:
+                pass
+        time.sleep(0.005)
+
+
+# ---------------------------------------------------------------- NetworkManager
+
+Path("/etc/NetworkManager/conf.d").mkdir(parents=True, exist_ok=True)
+Path("/etc/NetworkManager/conf.d/essai.conf").write_text(
+    "[main]\nplugins=keyfile\nauth-polkit=false\ndns=default\nrc-manager=file\n[device-essai]\n"
+    "match-device=interface-name:wan0,interface-name:eth0\nmanaged=0\n")
+Path("/run/dbus").mkdir(parents=True, exist_ok=True)
+subprocess.run("pkill NetworkManager; sleep 1", shell=True)
+sh("pgrep dbus-daemon || dbus-daemon --system --fork")
+subprocess.Popen("NetworkManager --no-daemon --log-level=INFO >/tmp/nm.log 2>&1", shell=True)
+for _ in range(50):
+    if subprocess.run("nmcli general status", shell=True, capture_output=True).returncode == 0:
+        break
+    time.sleep(0.2)
+
+boucle = GLib.MainLoop()
+reseau = T.Reseau(lambda: None)
+A = {"ip": "203.0.113.1"}
+B = {"ip": "203.0.113.2"}
+
+
+def faire(action, *args):
+    """Lance une action de Reseau et attend sa fin."""
+    retour = []
+    action(*args, lambda erreur: (retour.append(erreur), boucle.quit()))
+    if not retour:
+        GLib.timeout_add_seconds(30, boucle.quit)
+        boucle.run()
+    ok(bool(retour) and retour[0] is None, f"{action.__name__} : {retour or 'pas de réponse'}")
+
+
+print("Contrôle de la sonde", flush=True)
+stop = threading.Event()
+threading.Thread(target=bavarder, args=(stop,), daemon=True).start()
+time.sleep(0.5)
+ok(fuites() > 50, f"sans VPN, la sonde voit bien le trafic ({fuites()} paquets)")
+
+champs = T.lire_conf(CONF)
+print("Connexion au serveur A", flush=True)
+faire(reseau.connecter, champs, A)
+ok(attendre_serveur("A", 5) is not None, "le serveur A répond dans le tunnel")
+ok(reseau.connecte(), "l'app se voit connectée")
+sh("ip netns exec net nft reset counter inet sonde fuites")
+for cible in ("8.8.8.8", "-6 2001:4860:4860::8888"):
+    famille, ip = ("-6", cible.split()[1]) if " " in cible else ("-4", cible)
+    ok("tunnel-airvpn" in sh(f"ip {famille} route get {ip}"), f"{ip} passe par le tunnel")
+dns = [l.split()[1] for l in Path("/etc/resolv.conf").read_text().splitlines()
+       if l.startswith("nameserver")]
+ok(dns and set(dns) <= {"10.128.0.1", "fd7d:76ee:e68f:a993::1"}, f"DNS du VPN seulement : {dns}")
+time.sleep(1)
+ok(fuites() == 0, "aucune fuite, IPv4 et IPv6")
+
+print("Changement de serveur, de A vers B", flush=True)
+interface = sh("cat /sys/class/net/tunnel-airvpn/ifindex")
+faire(reseau.connecter, champs, B)
+duree = attendre_serveur("B", 25)
+ok(duree is not None, f"le serveur B répond ({duree or 0:.1f} s)")
+ok(sh("cat /sys/class/net/tunnel-airvpn/ifindex") == interface, "l'interface n'est jamais tombée")
+ok(fuites() == 0, "aucune fuite pendant le changement")
+
+print("Panne du serveur B", flush=True)
+sh("ip -n srvB link set eth0 down")
+time.sleep(3)
+ok(serveur_joint() is None and fuites() == 0, "plus de réponse, et toujours aucune fuite")
+
+print("Secrets", flush=True)
+trouve = subprocess.run(["grep", "-rlF", "-e", PC_PRIVEE, "-e", PARTAGEE, "/etc", "/var", "/root"],
+                        capture_output=True, text=True).stdout.split()
+ok(not trouve, f"aucune clé sur le disque pendant la connexion {trouve}")
+
+print("Déconnexion", flush=True)
+faire(reseau.deconnecter)
+time.sleep(1)
+ok(not Path("/sys/class/net/tunnel-airvpn").exists(), "l'interface a disparu")
+ok(T.Reseau.NOM not in sh("nmcli -g NAME connection show"), "le profil a disparu")
+ok(fuites() > 0, "le trafic normal a repris")
+ok(not subprocess.run(["grep", "-rlF", PC_PRIVEE, "/run"], capture_output=True, text=True).stdout,
+   "aucune clé ne traîne en mémoire partagée")
+
+print("Config sans IPv6", flush=True)
+faire(reseau.connecter, T.lire_conf(CONF.replace(f", {V6}", "")), A)
+sh("ip netns exec net nft reset counter inet sonde fuites")
+time.sleep(1)
+ok(attendre_serveur("A", 5) is not None and fuites() == 0, "IPv6 bloqué au lieu de fuir")
+faire(reseau.deconnecter)
+stop.set()
+
+subprocess.run("pkill NetworkManager; ip netns pids srvA | xargs -r kill; "
+               "ip netns pids srvB | xargs -r kill; ip link del wan0", shell=True)
+print("Tunnel : tout est bon.", flush=True)
