@@ -210,6 +210,7 @@ print("Panne du serveur B", flush=True)
 sh("ip -n srvB link set eth0 down")
 time.sleep(3)
 ok(serveur_joint() is None and fuites() == 0, "plus de réponse, et toujours aucune fuite")
+sh("ip -n srvB link set eth0 up; ip -n srvB route add default via 10.9.2.1")
 
 print("Secrets", flush=True)
 trouve = subprocess.run(["grep", "-rlF", "-e", PC_PRIVEE, "-e", PARTAGEE, "/etc", "/var", "/root"],

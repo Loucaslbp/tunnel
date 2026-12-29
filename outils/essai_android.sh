@@ -48,6 +48,7 @@ image="system-images;android-36;google_apis;x86_64"
 echo no | avdmanager create avd -n essai -k "$image" -d pixel_6 --force
 emulator -avd essai -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
     >"$tmp/emulateur.log" 2>&1 &
+# shellcheck disable=SC2016 # lu par le téléphone
 timeout 300 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
 adb shell settings put global window_animation_scale 0
 adb shell cmd uimode night no

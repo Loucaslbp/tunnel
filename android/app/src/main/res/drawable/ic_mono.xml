@@ -1,6 +1,9 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
+<group android:scaleX="0.643" android:scaleY="0.643" android:translateX="12.85" android:translateY="14.1">
     <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
-        android:pathData="M32,74V52a22,22 0,0 1,44 0v22h-8.5v-21a13.5,13.5 0,0 0,-27 0v21zM50,74l2,-14h4l2,14z" />
+        android:pathData="M24,108V66a40,40 0,0 1,80 0v42h-15V67a25,25 0,0 0,-50 0v41z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M64,52a10,10 0,0 1,5.4 18.4L73,95H55l3.6,-24.6A10,10 0,0 1,64 52z" />
+</group>
 </vector>
