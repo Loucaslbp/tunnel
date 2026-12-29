@@ -15,10 +15,16 @@ verifie() {
     if [ "$2" = "$3" ]; then echo "  ok    $1 ($2)"; else echo "  ÉCHEC $1 : $2 au lieu de $3"; exit 1; fi
 }
 
-ouvrir() { # ouvre vraiment l'app pendant quelques secondes
-    timeout 12 dbus-run-session -- xvfb-run -a -s "-screen 0 500x780x24" bash -c \
-        'echo -n x | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1
-         tunnel-vpn >'"$tmp"'/app.log 2>&1 & sleep 9; import -window root '"$1"'; kill %1' || true
+# Pas de bureau dans le conteneur : on évite d'attendre ses services.
+export GTK_USE_PORTAL=0 GDK_DEBUG=no-portals ADW_DISABLE_PORTAL=1
+
+ouvrir() { # ouvre vraiment l'app, laisse le temps au réseau, photographie l'écran, ferme
+    # shellcheck disable=SC2016 # les variables sont lues par le bash lancé dedans
+    dbus-run-session -- xvfb-run -a -s "-screen 0 500x780x24" bash -c '
+        echo -n x | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1
+        tunnel-vpn >"$2" 2>&1 & app=$!
+        sleep 12; import -window root "$1"; kill $app; wait $app' _ "$1" "$tmp/app.log" \
+        >"$tmp/session.log" 2>&1 || true
 }
 
 mkdir -p /run/dbus /etc/NetworkManager/conf.d
@@ -42,7 +48,7 @@ sleep 1
 
 verifie "avant" "$(tunnel-vpn --version)" "$installee"
 ouvrir "$PWD/sortie/capture-1.png"
-grep -vE 'libEGL|a11y|^$|MESA|dri|Vulkan' "$tmp/app.log" || true
+echo "--- journal de l'app"; tail -15 "$tmp/app.log"; echo "---"
 verifie "après une ouverture" "$(tunnel-vpn --version)" "$nouvelle"
 ouvrir "$PWD/sortie/capture-2.png"
 verifie "essais de démarrage remis à zéro" "$(cat "$HOME/.local/share/tunnel/maj/essais.json")" "{}"

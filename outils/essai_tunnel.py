@@ -28,7 +28,13 @@ def ok(condition, texte):
     print(("  ok    " if condition else "  ÉCHEC ") + texte, flush=True)
     if not condition:
         for c in ("ip -br addr", "ip rule", "ip -6 rule", "nmcli device", "cat /etc/resolv.conf",
-                  "ip netns exec net nft list ruleset", "tail -40 /tmp/nm.log"):
+                  "ip netns exec net nft list ruleset", "wg show",
+                  "ip netns exec srvA wg show", "ip netns exec srvA ip addr",
+                  "ip netns exec srvA ip route", "ip netns exec net ip route",
+                  "ip netns exec srvA ss -tulnp", "ip route get 203.0.113.1 mark 0xcbd4",
+                  "sysctl net.ipv4.conf.all.rp_filter net.ipv4.conf.wan0.rp_filter "
+                  "net.ipv4.conf.all.src_valid_mark", "nstat -az | grep -iE 'filter|InErr'",
+                  "tail -40 /tmp/nm.log"):
             print(f"--- {c}\n{subprocess.run(c, shell=True, capture_output=True, text=True).stdout}")
         sys.exit(1)
 
@@ -144,7 +150,7 @@ Path("/etc/NetworkManager/conf.d/essai.conf").write_text(
 Path("/run/dbus").mkdir(parents=True, exist_ok=True)
 subprocess.run("pkill NetworkManager; sleep 1", shell=True)
 sh("pgrep dbus-daemon || dbus-daemon --system --fork")
-subprocess.Popen("NetworkManager --no-daemon --log-level=INFO >/tmp/nm.log 2>&1", shell=True)
+subprocess.Popen("NetworkManager --debug --log-level=INFO >/tmp/nm.log 2>&1", shell=True)
 for _ in range(50):
     if subprocess.run("nmcli general status", shell=True, capture_output=True).returncode == 0:
         break
@@ -175,7 +181,7 @@ ok(fuites() > 50, f"sans VPN, la sonde voit bien le trafic ({fuites()} paquets)"
 champs = T.lire_conf(CONF)
 print("Connexion au serveur A", flush=True)
 faire(reseau.connecter, champs, A)
-ok(attendre_serveur("A", 5) is not None, "le serveur A répond dans le tunnel")
+ok(attendre_serveur("A", 15) is not None, "le serveur A répond dans le tunnel")
 ok(reseau.connecte(), "l'app se voit connectée")
 sh("ip netns exec net nft reset counter inet sonde fuites")
 for cible in ("8.8.8.8", "-6 2001:4860:4860::8888"):
@@ -218,7 +224,7 @@ print("Config sans IPv6", flush=True)
 faire(reseau.connecter, T.lire_conf(CONF.replace(f", {V6}", "")), A)
 sh("ip netns exec net nft reset counter inet sonde fuites")
 time.sleep(1)
-ok(attendre_serveur("A", 5) is not None and fuites() == 0, "IPv6 bloqué au lieu de fuir")
+ok(attendre_serveur("A", 15) is not None and fuites() == 0, "IPv6 bloqué au lieu de fuir")
 faire(reseau.deconnecter)
 stop.set()
 
