@@ -85,7 +85,7 @@ CLE_MAJ=$(openssl genpkey -algorithm ed25519)
 export CLE_MAJ
 
 echo "Mise à jour automatique de $code vers $((code + 1))"
-publier $((code + 1)) "$sorties/suivante.apk"
+publier $((code + 1)) "$sorties/suivante1.apk"
 adb shell appops set $app REQUEST_INSTALL_PACKAGES allow
 visiter 5-mise-a-jour
 [ "$(installee)" = $((code + 1)) ] || { echo "ÉCHEC : version $(installee)"; cat "$tmp/site.log"
@@ -96,7 +96,7 @@ echo "Mise à jour signée par quelqu'un d'autre"
 keytool -genkeypair -keystore "$tmp/pirate.jks" -storepass pirate -alias p -keyalg RSA -keysize 2048 \
     -validity 10 -dname CN=Pirate 2>/dev/null
 apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-"$apksigner" sign --ks "$tmp/pirate.jks" --ks-pass pass:pirate --out "$tmp/pirate.apk" "$sorties/pirate.apk"
+"$apksigner" sign --ks "$tmp/pirate.jks" --ks-pass pass:pirate --out "$tmp/pirate.apk" "$sorties/suivante2.apk"
 publier $((code + 2)) "$tmp/pirate.apk"
 visiter 6-refusee
 [ "$(installee)" = $((code + 1)) ] || { echo "ÉCHEC : version $(installee)"; exit 1; }

@@ -60,14 +60,12 @@ jobs:
           code=$GITHUB_RUN_NUMBER
           nom() { echo "-PversionCode=$1 -PversionName=$(cat ../VERSION).$1"; }
           export JAVA_HOME=$JAVA_HOME_17_X64
+          ./gradlew --console=plain -q assembleRelease assembleEssai assembleEssaiAndroidTest $(nom "$code")
           # Versions suivantes, pour essayer la mise à jour : une normale, une qui sera « pirate »
           for n in 1 2; do
-            ./gradlew --console=plain -q assembleEssai $(nom $((code + n)))
-            cp app/build/outputs/apk/essai/app-essai.apk /tmp/$n.apk
+            ./gradlew --console=plain -q assembleDebug $(nom $((code + n)))
+            cp app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/suivante$n.apk"
           done
-          ./gradlew --console=plain -q assembleRelease assembleEssai assembleEssaiAndroidTest $(nom "$code")
-          mv /tmp/1.apk app/build/outputs/apk/suivante.apk
-          mv /tmp/2.apk app/build/outputs/apk/pirate.apk
           mkdir -p ../sortie
           cp app/build/outputs/apk/release/app-release-unsigned.apk ../sortie/tunnel-non-signe.apk
           ls -l ../sortie
@@ -81,3 +79,50 @@ jobs:
           name: android
           path: sortie/
           if-no-files-found: ignore
+
+  publier:
+    name: Signer et publier
+    needs: [linux, android]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # Seul job qui voit les clés : il ne construit rien et n'exécute que les scripts du dépôt.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: cles
+        name: Vérifier que les clés sont là
+        env:
+          PRESENTES: ${{ secrets.CLE_MAJ != '' && secrets.CLE_APK != '' }}
+        run: |
+          if [ "$PRESENTES" = true ] && [ -f linux/cle-maj.pem ] && [ -f android/certificat.pem ]; then
+            echo "pretes=oui" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Pas de release : lance d'abord outils/creer-cles.sh sur ton PC."
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: steps.cles.outputs.pretes == 'oui'
+        with:
+          path: construit
+      - name: Signer
+        if: steps.cles.outputs.pretes == 'oui'
+        env:
+          CLE_MAJ: ${{ secrets.CLE_MAJ }}
+          CLE_APK: ${{ secrets.CLE_APK }}
+        run: outils/preparer_release.sh "$(cat VERSION).$GITHUB_RUN_NUMBER" "$GITHUB_RUN_NUMBER"
+      - name: Publier
+        if: steps.cles.outputs.pretes == 'oui'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="v$(cat VERSION).$GITHUB_RUN_NUMBER"
+          precedente=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          { echo "## Nouveautés"; git log --no-merges --format='- %s' ${precedente:+"$precedente.."}HEAD
+            echo; echo "Installation : voir le [README](https://github.com/$GITHUB_REPOSITORY#installer)."
+            echo "Si Tunnel est déjà installé, il se met à jour tout seul."; } > notes.md
+          gh release create "$version" release/* --target "$GITHUB_SHA" --title "Tunnel ${version#v}" \
+            --notes-file notes.md

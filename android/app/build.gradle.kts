@@ -6,6 +6,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Sur la machine hôte de l'émulateur. Seule la version « release » parle au vrai GitHub.
+val fauxGitHub = "\"http://10.0.2.2:8137\""
+
 android {
     namespace = "com.loucaslbp.tunnel"
     compileSdk = 36
@@ -34,11 +37,12 @@ android {
             matchingFallbacks += "release"
             signingConfig = signingConfigs.getByName("debug")
             proguardFile("proguard-essai.pro")
-            // Faux GitHub sur la machine hôte
-            buildConfigField("String", "DEPOT", "\"http://10.0.2.2:8137\"")
+            buildConfigField("String", "DEPOT", fauxGitHub)
         }
+        debug { buildConfigField("String", "DEPOT", fauxGitHub) } // « version suivante » des essais
     }
     testBuildType = "essai"
+    sourceSets.getByName("debug").res.srcDir("src/essai/res")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
