@@ -7,7 +7,7 @@ version=$1
 mkdir -p sortie
 
 if command -v dnf >/dev/null; then
-    dnf install -y -q rpm-build >/dev/null
+    dnf install -y -q rpm-build python3 >/dev/null
     rpmbuild -bb --quiet --define "_topdir /tmp/rpm" --define "source_app $PWD/linux" \
         --define "version_app $version" linux/tunnel.spec
     cp /tmp/rpm/RPMS/noarch/*.rpm sortie/tunnel-fedora.rpm

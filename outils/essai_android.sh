@@ -49,8 +49,13 @@ ls -l /dev/kvm
 image="system-images;android-36;google_apis;x86_64"
 (yes || true) | sdkmanager --install "$image" emulator platform-tools >/dev/null
 echo no | avdmanager create avd -n essai -k "$image" -d pixel_6 --force
+sed -i '/^disk.dataPartition.size/d' "$ANDROID_AVD_HOME/essai.avd/config.ini"
+echo "disk.dataPartition.size=2G" >> "$ANDROID_AVD_HOME/essai.avd/config.ini"
 emulator -avd essai -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
     >"$tmp/emulateur.log" 2>&1 &
+emulateur=$!
+sleep 10
+kill -0 $emulateur || { tail -20 "$tmp/emulateur.log"; exit 1; }
 # shellcheck disable=SC2016 # lu par le téléphone
 timeout 400 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done' || {
     echo "::endgroup::"
