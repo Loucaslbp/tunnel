@@ -79,6 +79,8 @@ func demander(protocole uint8, source, destination netip.AddrPort) int {
 func moteurDemarrer(fd int32) bool {
 	verrou.Lock()
 	defer verrou.Unlock()
+	filtre.Dire = journal.Errorf
+	filtre.Dire("ENQ demarrer")
 	fermer(&tunnel)
 	t, _, err := tun.CreateUnmonitoredTUNFromFD(int(fd))
 	if err != nil {
@@ -123,6 +125,7 @@ func moteurConfigurer(config string, autreServeur bool) bool {
 	if tunnel == nil || tunnel.IpcSet(config) != nil {
 		return false
 	}
+	filtre.Dire("ENQ configurer, autre %v", autreServeur)
 	if autreServeur {
 		applis.Rompre()
 	}

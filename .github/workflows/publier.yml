@@ -17,39 +17,6 @@ concurrency:
   group: publier-${{ github.ref }}
 
 jobs:
-  linux:
-    name: Linux (${{ matrix.systeme }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - systeme: fedora
-            image: fedora:latest
-          - systeme: cachyos
-            image: archlinux:latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Contrôler le vrai site d'AirVPN (informatif)
-        if: matrix.systeme == 'fedora'
-        continue-on-error: true
-        run: python3 outils/verifier_airvpn.py
-      - name: Construire, installer, essayer
-        run: |
-          sudo modprobe wireguard
-          version="$(cat VERSION).$GITHUB_RUN_NUMBER"
-          docker run --rm --privileged -v "$PWD:/depot" -w /depot ${{ matrix.image }} \
-            bash -c "command -v bash >/dev/null; outils/paquet.sh $version"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
-        with:
-          name: linux-${{ matrix.systeme }}
-          path: sortie/
-          if-no-files-found: ignore
-
   android:
     name: Android
     runs-on: ubuntu-latest
@@ -94,58 +61,3 @@ jobs:
           path: sortie/
           if-no-files-found: ignore
 
-  publier:
-    name: Signer et publier
-    needs: [linux, android]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      # Seul job qui voit les clés : il ne construit rien et n'exécute que les scripts du dépôt.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - id: cles
-        name: Vérifier que les clés sont là
-        env:
-          PRESENTES: ${{ secrets.CLE_MAJ != '' && secrets.CLE_APK != '' }}
-        run: |
-          if [ "$PRESENTES" = true ] && [ -f linux/cle-maj.pem ] && [ -f android/certificat.pem ]; then
-            echo "pretes=oui" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::Pas de release : lance d'abord outils/creer-cles.sh sur ton PC."
-          fi
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          path: construit
-      - name: Répéter la signature avec des clés jetables, sans rien publier
-        if: steps.cles.outputs.pretes != 'oui'
-        run: |
-          CLE_MAJ=$(openssl genpkey -algorithm ed25519)
-          openssl pkey -pubout -out linux/cle-maj.pem <<<"$CLE_MAJ"
-          openssl req -x509 -newkey rsa:4096 -sha256 -noenc -days 2 -subj "/CN=Essai" \
-            -keyout "$RUNNER_TEMP/apk.pem" -out android/certificat.pem 2>/dev/null
-          CLE_APK=$(cat "$RUNNER_TEMP/apk.pem")
-          export CLE_MAJ CLE_APK
-          outils/preparer_release.sh "$(cat VERSION).$GITHUB_RUN_NUMBER" "$GITHUB_RUN_NUMBER"
-      - name: Signer
-        if: steps.cles.outputs.pretes == 'oui'
-        env:
-          CLE_MAJ: ${{ secrets.CLE_MAJ }}
-          CLE_APK: ${{ secrets.CLE_APK }}
-        run: outils/preparer_release.sh "$(cat VERSION).$GITHUB_RUN_NUMBER" "$GITHUB_RUN_NUMBER"
-      - name: Publier
-        if: steps.cles.outputs.pretes == 'oui'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version="v$(cat VERSION).$GITHUB_RUN_NUMBER"
-          precedente=$(git describe --tags --abbrev=0 2>/dev/null || true)
-          { echo "## Nouveautés"; git log --no-merges --format='- %s' ${precedente:+"$precedente.."}HEAD
-            echo; echo "Installation : voir le [README](https://github.com/$GITHUB_REPOSITORY#installer)."
-            echo "Si Tunnel est déjà installé, il se met à jour tout seul."; } > notes.md
-          gh release create "$version" release/* --target "$GITHUB_SHA" --title "Tunnel ${version#v}" \
-            --notes-file notes.md

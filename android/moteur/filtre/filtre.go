@@ -37,6 +37,9 @@ type paquet struct {
 	suite    connexion // des fragments à venir, s'il y en a
 }
 
+// Dire sert à l'enquête.
+var Dire = func(string, ...any) {}
+
 // Filtre ne coupe personne tant que Couper n'a pas été appelé.
 type Filtre struct {
 	// Proprietaire donne l'uid de l'appli à qui est une connexion, ou un nombre négatif s'il est inconnu.
@@ -98,11 +101,18 @@ func (f *Filtre) Devant(t tun.Device) tun.Device {
 func (f *Filtre) Rompre() {
 	f.verrou.Lock()
 	defer f.verrou.Unlock()
+	Dire("ENQ rompre, %d connexions", len(f.ouvertes))
 	for c, a := range f.ouvertes {
+		if c.destination.Port() == 82 {
+			Dire("ENQ rompre %v %v", c, a)
+		}
 		if a.rompue { // la fois d'avant
 			delete(f.ouvertes, c)
 		} else if !f.Maison(c.destination.Addr()) {
-			f.interieure.Write([][]byte{raccrocher(c, a.recu)}, 0)
+			n, err := f.interieure.Write([][]byte{raccrocher(c, a.recu)}, 0)
+			if c.destination.Port() == 82 {
+				Dire("ENQ écrit %d %v", n, err)
+			}
 			f.ouvertes[c] = avancee{rompue: true}
 		}
 	}
@@ -118,13 +128,19 @@ func (f *Filtre) suivre(p paquet) bool {
 		// Android n'a pas raccroché : des données venaient d'arriver, et notre numéro était périmé. Ce paquet
 		// donne le bon.
 		if p.drapeaux&rst == 0 {
-			f.interieure.Write([][]byte{raccrocher(p.connexion, p.recu)}, 0)
+			n, err := f.interieure.Write([][]byte{raccrocher(p.connexion, p.recu)}, 0)
+			if p.destination.Port() == 82 {
+				Dire("ENQ encore %d %v, recu %d, drapeaux %d", n, err, p.recu, p.drapeaux)
+			}
 		}
 		return false
 	}
 	if p.drapeaux&(fin|rst) != 0 {
 		delete(f.ouvertes, p.connexion)
 	} else if connue || debute {
+		if debute && p.destination.Port() == 82 {
+			Dire("ENQ debut %v", p.connexion)
+		}
 		if !connue && len(f.ouvertes) >= memoire {
 			clear(f.ouvertes)
 		}

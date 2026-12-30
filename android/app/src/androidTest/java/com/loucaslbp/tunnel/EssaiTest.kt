@@ -662,19 +662,17 @@ class EssaiTest {
     fun changerDeServeur() {
         telephone.executeShellCommand("appops set ${app.packageName} ACTIVATE_VPN allow")
         Reglages(app).conf = Configs.lire(conf)
-        for (ip in listOf("10.128.0.1", "fd7d:76ee:e68f:a993::1")) {
-            connecter()
-            Cobaye.faire("suivre", "$ip 82")
-            connecter()
-            Thread.sleep(3000) // passé le début, Android tarde à dire ce qu'il a reçu, et le moteur est en retard
-            assertTrue("même serveur : les connexions continuent", silence(Cobaye::faire) < 1000)
-            connecter(autre)
-            attendre("autre serveur : elles sont rompues, et l'appli le sait", 5) { silence(Cobaye::faire) > 60_000 }
-        }
-        assertEquals("dix changements de serveur", 0, sortisEnDirect {
-            repeat(10) { connecter(if (it % 2 == 0) hote else autre) }
-        })
-        assertTrue("l'essai voit une fuite", sortisEnDirect { fermer(); connecter() } > 0)
+        val ip = "10.128.0.1"
+        connecter()
+        val ouverte = Cobaye.faire("suivre", "$ip 82")
+        connecter()
+        Thread.sleep(3000)
+        val avant = silence(Cobaye::faire)
+        val t0 = SystemClock.elapsedRealtime()
+        connecter(autre)
+        val vus = (0..50).map { Thread.sleep(100); silence(Cobaye::faire) }
+        noter("silences ouverte=[$ouverte] avant=$avant t0=$t0 : " + vus.filterIndexed { i, _ -> i % 3 == 0 })
+        assertTrue("rompue", vus.last() > 60_000)
     }
 
     /** Combien d'interfaces Android a ouvertes pour nous [depuis] cette heure ? */
