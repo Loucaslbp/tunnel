@@ -93,10 +93,10 @@ adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" \
 for f in $(adb shell 'ls /sdcard/Download/tunnel-*.png' 2>/dev/null | tr -d '\r'); do
     adb pull "$f" sortie/ >/dev/null
 done
-if ! grep -q '^OK (' "$tmp/tests.log"; then
+grep -q '^OK (' "$tmp/tests.log" ||
     adb logcat -d | grep -E "AndroidRuntime|WireGuard|$app" | grep -vE "Routine|UAPI" | tail -90
-    exit 1
-fi
+(set +e; . outils/mesures_android.sh)
+grep -q '^OK (' "$tmp/tests.log" || exit 1
 
 installee() { adb shell dumpsys package $app | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1; }
 publier() { # publier CODE APK : met en ligne une version sur le faux GitHub

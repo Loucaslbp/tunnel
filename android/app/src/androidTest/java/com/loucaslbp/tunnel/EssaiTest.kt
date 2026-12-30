@@ -547,6 +547,66 @@ class EssaiTest {
         reglages.conf = Configs.lire(conf) // en dernier : lui seul attend que tout soit écrit
     }
 
+    // ---- Mesures ponctuelles, à retirer
+    private val mesures = InstrumentationRegistry.getArguments().getString("mesures")
+
+    private fun debit(port: Int) = Socket("10.128.0.1", port).use {
+        val bloc = ByteArray(1 shl 16)
+        var total = 0L
+        val debut = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - debut < 5000)
+            total += if (port == 83) bloc.size.also { _ -> it.getOutputStream().write(bloc) }
+            else it.getInputStream().read(bloc)
+        total * 8 / 5_000_000
+    }
+
+    @Test
+    fun mesureDebit() {
+        assumeTrue(mesures != null)
+        Reglages(app).conf = Configs.lire(conf)
+        for (coupees in listOf(emptySet(), setOf(cobaye)).take(if (mesures == "nouvelle") 2 else 1)) {
+            Reglages(app).coupees = coupees
+            connecter()
+            repeat(3) {
+                noter("$mesures, ${coupees.size} coupée : ${debit(84)} Mbit/s en descente, ${debit(83)} en montée")
+            }
+        }
+    }
+
+    @Test
+    fun mesureEtablir() {
+        assumeTrue(mesures != null)
+        Reglages(app).conf = Configs.lire(conf)
+        connecter()
+        noter("Interface remplacée dix fois :")
+        sortisEnDirect {
+            repeat(10) {
+                Reglages(app).conf = Configs.lire(conf.replace("MTU = 1320", "MTU = ${1300 + it}"))
+                connecter()
+            }
+        }
+    }
+
+    @Test
+    fun mesureDns() {
+        assumeTrue(mesures != null)
+        Reglages(app).conf = Configs.lire(conf)
+        Reglages(app).coupees = setOf(cobaye)
+        connecter()
+        fun chrono(qui: String, action: () -> String?) {
+            val debut = SystemClock.elapsedRealtime()
+            val reponse = action()
+            noter("DNS, $qui : $reponse en ${SystemClock.elapsedRealtime() - debut} ms")
+        }
+        repeat(3) {
+            val coupee = thread { chrono("appli coupée") { demander("dns", "lent$it.exemple") } }
+            Thread.sleep(300)
+            chrono("autre appli, même question") { Cobaye.faire("dns", "lent$it.exemple") }
+            chrono("autre appli, autre question") { Cobaye.faire("dns", "autre$it.exemple") }
+            coupee.join()
+        }
+    }
+
     /** Le compte est celui d'outils/faux_airvpn.py. */
     @Test
     fun ecranCompte() {
