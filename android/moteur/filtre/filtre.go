@@ -4,8 +4,11 @@
 package filtre
 
 import (
+	"cmp"
 	"encoding/binary"
+	"maps"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,11 +51,13 @@ type Filtre struct {
 	verrou     sync.Mutex
 	interieure tun.Device
 	ouvertes   map[connexion]avancee // connexions TCP
+	paquets    uint64                // vus par suivre
 }
 
 // avancee dit où en est une connexion TCP.
 type avancee struct {
-	recu   uint32 // le prochain octet attendu du serveur
+	recu   uint32 // le prochain octet attendu du serveur, ou 0 s'il n'a encore rien répondu
+	vue    uint64 // le numéro de son dernier paquet
 	rompue bool
 }
 
@@ -126,11 +131,31 @@ func (f *Filtre) suivre(p paquet) bool {
 		delete(f.ouvertes, p.connexion)
 	} else if connue || debute {
 		if !connue && len(f.ouvertes) >= memoire {
-			clear(f.ouvertes)
+			f.alleger()
 		}
-		f.ouvertes[p.connexion] = avancee{recu: p.recu}
+		f.paquets++
+		f.ouvertes[p.connexion] = avancee{recu: p.recu, vue: f.paquets}
 	}
 	return true
+}
+
+// alleger oublie un quart des connexions : celles que personne n'a acceptées, puis celles qui se taisent depuis le
+// plus longtemps. Le filtre ne voit que ce qui part. Il ne sait donc pas qu'un serveur a refusé, et une appli qui
+// insiste remplirait la mémoire en quelques secondes.
+func (f *Filtre) alleger() {
+	utilite := func(c connexion) uint64 {
+		a := f.ouvertes[c]
+		if a.recu == 0 || a.rompue {
+			return a.vue
+		}
+		return a.vue + 1<<63
+	}
+	toutes := slices.SortedFunc(maps.Keys(f.ouvertes), func(a, b connexion) int {
+		return cmp.Compare(utilite(a), utilite(b))
+	})
+	for _, c := range toutes[:len(toutes)/4] {
+		delete(f.ouvertes, c)
+	}
 }
 
 type filtree struct {
