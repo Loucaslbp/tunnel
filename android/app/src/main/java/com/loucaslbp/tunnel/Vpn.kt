@@ -1,16 +1,14 @@
 package com.loucaslbp.tunnel
 
 import android.app.Application
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import kotlinx.coroutines.CoroutineScope
@@ -59,6 +57,7 @@ object Vpn {
     private var automate: Job? = null // change de serveur sans qu'on le demande
     private val echecs = ConcurrentHashMap<String, Long>() // serveur sans réponse : heure de l'échec
     private var coupees = emptySet<Int>() // uid des applis que le moteur coupe
+    private val vues = mutableSetOf<Int>() // uid que le filtre a vus passer depuis que cette liste a changé
     val etat = interne.asStateFlow()
     val reseaux: ConnectivityManager by lazy { app.getSystemService(ConnectivityManager::class.java) }
 
@@ -66,12 +65,6 @@ object Vpn {
         app = context.applicationContext
         reglages = Reglages(context)
         interne.update { it.copy(serveur = reglages.serveur) }
-        // Une appli réinstallée change d'uid.
-        app.registerReceiver(object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                couper()
-            }
-        }, IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addDataScheme("package") })
         // Rien quand l'écran est éteint. Et ces petites attentes ne réveillent jamais le téléphone.
         val ecran = context.getSystemService(PowerManager::class.java)
         scope.launch {
@@ -198,15 +191,31 @@ object Vpn {
         interne.update { it.copy(occupe = null, erreur = erreur) }
     }
 
-    /** Quand la liste des applis à couper, ou leur uid, a pu changer. Le tunnel reste ouvert. */
+    /** Quand la liste des applis à couper a changé. Le tunnel reste ouvert. */
     fun couper() = scope.launch { appliquerCoupures() }
 
     @Synchronized
     private fun appliquerCoupures() {
+        val choisies = reglages.coupees
         // Android peut donner un uid à part aux publicités d'une appli : le sien plus 10 000.
-        val uids = Applis.presentes(app, reglages.coupees).values.flatMap { listOf(it, it + 10_000) }.toSet()
-        if (uids != coupees) Moteur.couper(uids.toIntArray())
+        val uids = Applis.presentes(app, choisies).values.flatMap { listOf(it, it + 10_000) }.toMutableSet()
+        if (choisies.isNotEmpty()) uids += Process.INVALID_UID // même désinstallées, le filtre guette leur retour
+        if (uids == coupees) return
+        Moteur.couper(uids.toIntArray())
         coupees = uids
+        vues.clear()
+    }
+
+    /**
+     * Le filtre voit passer cette appli. La première fois, on relit la liste : une appli réinstallée change d'uid,
+     * et Android ne l'annonce qu'une ou deux secondes plus tard. Vrai si on découvre qu'elle est coupée.
+     */
+    @Synchronized
+    fun decouvrir(uid: Int): Boolean {
+        if (uid in vues) return false
+        appliquerCoupures()
+        vues += uid
+        return uid in coupees
     }
 
     fun deconnecter() = scope.launch {

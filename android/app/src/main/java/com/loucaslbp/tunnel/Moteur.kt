@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import com.wireguard.config.Config
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -77,11 +78,14 @@ object Moteur {
 
     /** Appelée par le filtre : à quelle appli est cette connexion ? */
     @JvmStatic
-    private fun proprietaire(protocole: Int, source: ByteArray, portSource: Int, dest: ByteArray, portDest: Int) =
-        Vpn.reseaux.getConnectionOwnerUid(
+    private fun proprietaire(protocole: Int, source: ByteArray, portSource: Int, dest: ByteArray, portDest: Int): Int {
+        val uid = Vpn.reseaux.getConnectionOwnerUid(
             protocole, InetSocketAddress(InetAddress.getByAddress(source), portSource),
             InetSocketAddress(InetAddress.getByAddress(dest), portDest)
         )
+        // Pour ce paquet, le filtre a encore l'ancienne liste. D'un inconnu, il le refuse aussi.
+        return if (Vpn.decouvrir(uid)) Process.INVALID_UID else uid
+    }
 }
 
 /** Le service VPN, tel qu'Android le lance et l'arrête. */
