@@ -20,6 +20,8 @@ data class Lieu(
     val adresses: String? = null, // sa passerelle, son DHCP et ses DNS en IPv4 : les mêmes pour tout un modèle de box
     val pose: Boolean = false // depuis assez longtemps pour que l'IPv6 soit arrivé
 ) {
+    val vide get() = box == null && adresses == null
+
     /** De quoi reconnaître ce réseau, ou null tant qu'on n'est pas sûr. */
     val cle get() = box ?: adresses?.takeIf { pose }
 

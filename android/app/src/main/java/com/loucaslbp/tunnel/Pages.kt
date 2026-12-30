@@ -68,6 +68,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.wireguard.config.Config
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -186,9 +187,9 @@ private const val LIMITES =
         "Elle n'est coupée que tant que Tunnel est connecté. Avec « VPN permanent », il se connecte dès " +
         "l'allumage et le reste.\n\n" +
         "À l'allumage, tout passe en direct pendant quelques secondes, le temps que Tunnel se connecte. " +
-        "« Bloquer les connexions sans VPN » évite ça, mais ton téléphone ne joint alors plus les appareils de " +
-        "la maison : NAS, domotique, Chromecast.\n\n" +
-        "Quand « Accès au réseau local » est ouvert, une appli coupée joint encore ces appareils.\n\n" +
+        "« Bloquer les connexions sans VPN » évite ça, mais ton téléphone ne joint alors plus en direct les " +
+        "appareils de la maison : NAS, domotique, Chromecast.\n\n" +
+        "Quand ta maison se joint en direct, une appli coupée joint encore ces appareils. Par ta box, non.\n\n" +
         "Ses notifications peuvent encore arriver, car elles passent par les services Google. Couper ces " +
         "services arrête celles de toutes tes applis.\n\n" +
         "Certaines applis vont ensemble pour Android : en couper une coupe les autres."
@@ -229,98 +230,173 @@ private fun LigneAppli(a: AppliTel, couper: Boolean, detail: String?, basculer: 
     )
 }
 
-/** Joindre en direct les appareils du réseau local : jamais, chez soi ou partout. */
+private const val CHEMIN_BOX =
+    "Pour une Freebox : dans Freebox OS, ouvre Paramètres, Serveur VPN, WireGuard. Active-le, crée un utilisateur " +
+        "pour ce téléphone, puis affiche son QR code ou télécharge sa config."
+
+/** Joindre la maison : en direct quand on y est, et par sa box quand on est ailleurs. */
 @Composable
-fun PageLocal(reglages: Reglages, etat: Etat, fermer: () -> Unit) {
+fun PageMaison(
+    reglages: Reglages, etat: Etat, box: Config?, scanner: () -> Unit, fichier: () -> Unit, oublier: () -> Unit,
+    fermer: () -> Unit
+) {
     val contexte = LocalContext.current
     val lieu by Vpn.lieu.collectAsStateWithLifecycle()
     var acces by remember { mutableStateOf(reglages.acces) }
+    var parLaBox by remember(box) { mutableStateOf(reglages.parLaBox) }
     var maisons by remember { mutableStateOf(reglages.maisons) }
     var aRenommer by rememberSaveable { mutableStateOf<String?>(null) }
+    var ajoute by rememberSaveable { mutableStateOf(false) }
+    var oublie by remember { mutableStateOf(false) }
     val blocage = reglageAndroid(etat, Vpn::blocage)
 
+    fun ouvrirEnDirect(choix: Acces) {
+        acces = choix
+        reglages.acces = choix
+        Vpn.constater()
+    }
+    fun passerParLaBox(oui: Boolean) {
+        parLaBox = oui
+        reglages.parLaBox = oui
+        Vpn.constater()
+    }
     fun retenir(choix: Map<String, String>) {
         maisons = choix
         reglages.maisons = choix
         Vpn.constater()
     }
 
-    Page("Accès au réseau local", fermer) {
-        item("but") {
-            Text(
-                "Pour joindre en direct ton NAS ou ta domotique, sans couper le VPN. Le reste passe toujours par lui.",
-                Modifier.padding(16.dp)
-            )
+    Page("Ma maison", fermer) {
+        item("ici") {
+            CarteLieu(lieu, maisons, etat, acces) { cle ->
+                val noms = listOf("Maison") + (2..maisons.size + 1).map { "Maison $it" }
+                retenir(maisons + (cle to noms.first { it !in maisons.values }))
+                ouvrirEnDirect(Acces.CHEZ_MOI)
+            }
         }
         if (blocage) item("blocage") {
             Carte(
-                "Sans effet pour l'instant",
-                "« Bloquer les connexions sans VPN » est activé dans Android, et il bloque aussi cet accès."
+                "Pas d'accès en direct",
+                "« Bloquer les connexions sans VPN » est activé dans Android, et il bloque aussi ce qui va en direct " +
+                    "à ta maison."
             ) { Button({ ouvrir(contexte, Intent(Settings.ACTION_VPN_SETTINGS)) }) { Text("Réglages VPN") } }
         }
-        items(Acces.entries) { a ->
+        item("direct") { Titre("En direct") }
+        items(Acces.entries) { a -> Choix(a.titre, a.detail, a == acces) { ouvrirEnDirect(a) } }
+        if (acces == Acces.CHEZ_MOI) items(maisons.toList(), key = { it.first }) { (cle, nom) ->
             ListItem(
-                headlineContent = { Text(a.titre) }, supportingContent = { Text(a.detail) },
-                leadingContent = { RadioButton(a == acces, null) },
-                modifier = Modifier.selectable(a == acces, role = Role.RadioButton) {
-                    acces = a
-                    reglages.acces = a
-                    Vpn.constater()
-                }
+                headlineContent = { Text(nom) },
+                supportingContent = {
+                    val risque = "Sans adresse unique (IPv6), une autre box du même modèle serait prise pour elle."
+                    Text(if (Lieu.incertain(cle)) "$risque Touche pour renommer." else "Touche pour renommer.")
+                },
+                trailingContent = {
+                    TextButton(
+                        { retenir(maisons - cle) }, Modifier.semantics { contentDescription = "Oublier $nom" }
+                    ) { Text("Oublier") }
+                },
+                modifier = Modifier.clickable { aRenommer = cle }
             )
         }
-        if (acces == Acces.CHEZ_MOI) {
-            item("ici") {
-                CarteLieu(lieu, maisons, etat) { cle ->
-                    val noms = listOf("Maison") + (2..maisons.size + 1).map { "Maison $it" }
-                    retenir(maisons + (cle to noms.first { it !in maisons.values }))
-                }
+        item("ailleurs") { Titre("Quand je suis ailleurs") }
+        item("fermee") {
+            Choix("Fermée", "Ta maison ne se joint pas", !parLaBox) { passerParLaBox(false) }
+        }
+        item("par-la-box") {
+            Choix("Par ma box", "En 4G ou sur un autre Wi-Fi, aux mêmes adresses que chez toi", parLaBox) {
+                if (box == null) ajoute = true else passerParLaBox(true)
             }
-            items(maisons.toList(), key = { it.first }) { (cle, nom) ->
-                ListItem(
-                    headlineContent = { Text(nom) },
-                    supportingContent = {
-                        val risque = "Sans adresse unique (IPv6), une autre box du même modèle serait prise pour elle."
-                        Text(if (Lieu.incertain(cle)) "$risque Touche pour renommer." else "Touche pour renommer.")
-                    },
-                    trailingContent = {
-                        TextButton(
-                            { retenir(maisons - cle) }, Modifier.semantics { contentDescription = "Oublier $nom" }
-                        ) { Text("Oublier") }
-                    },
-                    modifier = Modifier.clickable { aRenommer = cle }
-                )
-            }
+        }
+        item("box") {
+            if (box == null) Carte("Ajouter ma box", CHEMIN_BOX) {
+                Button(scanner) { Text("Scanner le QR code") }
+                TextButton(fichier) { Text("Choisir un fichier") }
+            } else CarteBox(box, etat, parLaBox) { oublie = true }
         }
     }
     aRenommer?.let { cle ->
         DemandeNom(maisons[cle].orEmpty(), { aRenommer = null }) { retenir(maisons + (cle to it)) }
     }
+    if (ajoute) AlertDialog(
+        onDismissRequest = { ajoute = false }, title = { Text("Ajoute d'abord ta box") }, text = { Text(CHEMIN_BOX) },
+        confirmButton = { TextButton({ ajoute = false; scanner() }) { Text("Scanner le QR code") } },
+        dismissButton = { TextButton({ ajoute = false; fichier() }) { Text("Choisir un fichier") } }
+    )
+    if (oublie) Confirmation(
+        "Oublier ma box ?",
+        "Sa clé est effacée de ce téléphone. Pour qu'elle ne marche plus du tout, supprime aussi l'utilisateur dans " +
+            "Freebox OS.",
+        "Oublier", { oublie = false }, oublier
+    )
 }
 
-/** Où on est, et si l'accès y est ouvert. */
 @Composable
-private fun CarteLieu(lieu: Lieu?, maisons: Map<String, String>, etat: Etat, retenir: (String) -> Unit) {
+private fun Titre(texte: String) = Text(
+    texte, Modifier.padding(16.dp, 24.dp, 16.dp, 4.dp), MaterialTheme.colorScheme.primary,
+    style = MaterialTheme.typography.titleSmall
+)
+
+@Composable
+private fun Choix(titre: String, detail: String, choisi: Boolean, choisir: () -> Unit) = ListItem(
+    headlineContent = { Text(titre) }, supportingContent = { Text(detail) },
+    leadingContent = { RadioButton(choisi, null) },
+    modifier = Modifier.selectable(choisi, role = Role.RadioButton, onClick = choisir)
+)
+
+/** Par où on joint la maison, et où on est. */
+@Composable
+private fun CarteLieu(
+    lieu: Lieu?, maisons: Map<String, String>, etat: Etat, acces: Acces, retenir: (String) -> Unit
+) {
     val cle = lieu?.cle
-    val ouvert = when {
-        !etat.connecte -> ""
-        etat.local -> ", accès ouvert"
-        else -> ", accès fermé"
-    }
-    val (titre, texte) = when {
-        lieu?.box == null && lieu?.adresses == null -> "Pas de Wi-Fi ni de câble$ouvert" to
-            "Le réseau mobile et les partages de connexion ne comptent jamais comme chez toi."
-        cle == null -> "Un instant…" to "Tunnel regarde sur quel réseau tu es."
-        cle in maisons -> "Tu es chez toi$ouvert" to "Réseau reconnu : ${maisons[cle]}."
-        else -> "Réseau inconnu$ouvert" to
-            "Si tu es chez toi, touche le bouton. Tunnel reconnaîtra ta box les prochaines fois." +
+    val texte = when {
+        lieu == null || lieu.vide -> "Pas de Wi-Fi ni de câble. Le réseau mobile et les partages de connexion ne " +
+            "comptent jamais comme chez toi."
+        acces == Acces.PARTOUT -> "Tu as choisi l'accès en direct sur tous les Wi-Fi."
+        cle == null -> "Un instant, Tunnel regarde sur quel réseau tu es."
+        cle in maisons -> "Tu es chez toi. Réseau reconnu : ${maisons[cle]}."
+        else -> "Réseau inconnu. Si tu es chez toi, touche le bouton. Tunnel reconnaîtra ta box les prochaines fois." +
             if (Lieu.incertain(cle)) " Attention : elle n'a pas d'adresse unique (IPv6). Une autre box du même " +
                 "modèle serait prise pour elle." else ""
     }
-    val sansTunnel = "\n\nTunnel n'est pas connecté : pour l'instant, tout se joint en direct."
-    Carte(titre, if (etat.connecte) texte else texte + sansTunnel) {
-        if (cle != null && cle !in maisons) Button({ retenir(cle) }) { Text("Je suis chez moi") }
+    val sansTunnel = "Pour l'instant, tout se joint en direct.\n\n"
+    Carte(
+        etat.maison?.let { "Maison : $it" } ?: "Tunnel n'est pas connecté",
+        if (etat.connecte) texte else sansTunnel + texte
+    ) {
+        if (acces != Acces.PARTOUT && cle != null && cle !in maisons)
+            Button({ retenir(cle) }) { Text("Je suis chez moi") }
     }
+}
+
+/** La box ajoutée. Si elle doit servir, on vérifie qu'elle répond, tant que la page est sous les yeux. */
+@Composable
+private fun CarteBox(box: Config, etat: Etat, parLaBox: Boolean, oublier: () -> Unit) {
+    var repond by remember { mutableStateOf<Boolean?>(null) }
+    val cycle = LocalLifecycleOwner.current
+    LaunchedEffect(box, etat.connecte, etat.box, parLaBox) {
+        repond = null
+        if (etat.connecte && parLaBox) cycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (!etat.box) Vpn.constater()
+            var essais = 0
+            while (repond != true) {
+                if (withContext(Dispatchers.IO) { Moteur.maisonRepond() }) repond = true
+                else if (++essais > 16) repond = false
+                delay(500)
+            }
+        }
+    }
+    val (titre, texte) = when {
+        !parLaBox -> "Ta box est enregistrée" to "Choisis « Par ma box » pour t'en servir."
+        !etat.connecte -> "Ta box est enregistrée" to "Connecte Tunnel pour savoir si elle répond."
+        repond == null -> "Un instant…" to "Tunnel appelle ta box."
+        repond == true -> "Ta box répond" to
+            "Elle mène à ces réseaux : ${box.peers.single().allowedIps.joinToString()}. Le reste passe par AirVPN."
+        else -> "Ta box ne répond pas" to "Dans Freebox OS, vérifie que le serveur WireGuard est activé et que " +
+            "l'utilisateur de ce téléphone existe toujours. Si tu es chez toi, essaie sans le Wi-Fi : certaines box " +
+            "ne répondent que de l'extérieur."
+    }
+    Carte(titre, texte) { TextButton(oublier) { Text("Oublier ma box") } }
 }
 
 @Composable
