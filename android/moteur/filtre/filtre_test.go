@@ -212,6 +212,11 @@ func TestUdp(t *testing.T) {
 		b.filtre.etat.Load().connues[c] = v
 	}
 	b.attendre("vérifié à nouveau", pour(2, 443), false, 1)
+
+	dns := v4(udp, 0, datagramme(1, 53))
+	b.attendre("un DNS public n'a pas de passe-droit", dns, false, 1)
+	copy(dns[16:], []byte{10, 128, 0, 1})
+	b.attendre("le DNS du VPN répond à tous", dns, true, 0)
 }
 
 func TestFragments(t *testing.T) {
@@ -254,7 +259,7 @@ func FuzzPasse(f *testing.F) {
 		p, lisible := lire(octets)
 		clear(e.connues)
 		uid = coupee
-		if e.passe(octets) && (!lisible || p.protocole == tcp || p.protocole == udp) {
+		if e.passe(octets) && (!lisible || p.destination.Port() != 53 && (p.protocole == tcp || p.protocole == udp)) {
 			t.Errorf("une appli coupée passe : %+v", p)
 		}
 		clear(e.connues)

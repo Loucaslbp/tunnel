@@ -94,6 +94,9 @@ func (e *etat) passe(octets []byte) bool {
 	switch {
 	case p.protocole == fragment:
 		return e.connues[p.connexion].passe
+	case p.destination.Port() == 53 && p.destination.Addr().IsPrivate():
+		// Le DNS du VPN répond à tous. Sinon, Android ferait attendre les autres applis qui posent la même
+		// question.
 	case p.protocole == tcp || p.protocole == udp:
 		v = e.verdict(p)
 	}
