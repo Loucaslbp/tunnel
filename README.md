@@ -17,7 +17,7 @@ app claire, et prépare aussi les configs de tes autres machines (NAS, télépho
 - **Change de serveur s'il sature**, si tu l'actives : vérification toutes les 15 minutes.
 - **Qui utilise ton compte** : les appareils connectés, leur serveur, leur débit, et un bouton pour
   en déconnecter un à distance.
-- **Couper Internet à des applis** de ton choix (Android).
+- **Couper Internet à des applis** de ton choix, et joindre quand même ta maison en direct (Android).
 - **Tes autres machines** : bloc Docker prêt pour Gluetun, QR code pour le téléphone, fichier
   `.conf`, ou fichier protégé par mot de passe pour un ami.
 - **Se met à jour tout seul** à l'ouverture.
@@ -81,23 +81,23 @@ du PC, ou dans **Réglages > Ton compte AirVPN** sur le téléphone. Elle donne 
 la partage avec personne.
 
 **Pour couper Internet à des applis** sur Android, ouvre **Réglages > Couper Internet à des applis**
-et coche-les. Il faut aussi activer *VPN permanent* et *Bloquer les connexions sans VPN* dans
-Android : la page t'y emmène.
+et coche-les. C'est immédiat, et ça tient tant que Tunnel est connecté. Pour qu'il le soit toujours,
+active *VPN permanent* dans Android : la page t'y emmène.
 
-- C'est tout ou rien : une appli coupée ne peut plus se connecter, ni par le VPN, ni en direct.
-- Android lui laisse une chose : demander l'adresse d'un site (le DNS). Ces questions sortent hors du
-  VPN, donc ton opérateur peut voir quels sites elle cherche.
+- Une appli coupée ne peut plus se connecter, ni par le VPN, ni en direct. Il lui reste une chose :
+  demander l'adresse d'un site (le DNS), à travers le VPN.
+- À l'allumage, tout passe en direct pendant quelques secondes, le temps que Tunnel se connecte.
+  *Bloquer les connexions sans VPN* évite ça, mais le téléphone ne joint alors plus les appareils de la
+  maison (NAS, domotique, Chromecast).
+- Pour joindre ces appareils, active **Réglages > Accès au réseau local**. Une appli coupée les joint
+  aussi.
 - Ses notifications peuvent encore arriver, car elles passent par les services Google. Couper ces
   services arrête celles de toutes tes applis.
-- Avec ce blocage, le téléphone ne joint plus en direct les appareils de la maison (NAS, domotique,
-  Chromecast), même si *Accès au réseau local* est activé.
-- Si tu retires *Bloquer les connexions sans VPN*, tes applis coupées repassent par le VPN, après
-  environ une seconde en direct.
 
 La liste de tes applis reste sur le téléphone.
 
-Cette fonction remplace Rethink, qui bloque aussi les applis. C'est un VPN lui aussi, et Android n'en
-accepte qu'un à la fois : il faut choisir entre les deux.
+Cette fonction remplace Rethink. C'est un VPN lui aussi, et Android n'en accepte qu'un à la fois : tu
+peux donc le désinstaller.
 
 Une config ne sert qu'à une machine à la fois. Si deux machines partagent la même, elles se
 coupent la connexion l'une l'autre.
@@ -141,17 +141,22 @@ matérielle, quitte à lui envoyer un paquet vide. Il la note sur ce PC et ne la
 connexion, NetworkManager garde celles du VPN en mémoire vive, jamais sur le disque. Sur Android,
 elles sont chiffrées par Android Keystore et exclues des sauvegardes Google.
 
-**Les fuites.** Tout le trafic passe dans le tunnel, DNS et IPv6 compris. Si le serveur tombe,
-rien ne sort en clair. Sur Linux, tout est bloqué pendant un changement de pays.
+**Les fuites.** Tout le trafic passe dans le tunnel, DNS et IPv6 compris. Si le serveur tombe, ou
+pendant un changement de pays, rien ne sort en clair.
 
 - *Couper Internet si le VPN s'arrête* (menu, Linux) garde le blocage même si le VPN est coupé
   depuis les réglages du bureau. Le réseau local reste joignable.
 - *Se connecter à l'allumage du PC* agit une fois la session ouverte : les toutes premières secondes
   ne passent pas encore par le VPN.
-- Sur Android, c'est le système qui s'en charge : **Réglages > Démarrer avec le téléphone** ouvre le
-  bon écran. *VPN permanent* connecte dès l'allumage, au serveur recommandé. *Bloquer les connexions
-  sans VPN* ne laisse rien passer pendant un changement de pays. Si un autre VPN prend la place de
-  Tunnel, l'app affiche « Non protégé » et ne la reprend pas toute seule.
+- Sur Android, **Réglages > Démarrer avec le téléphone** ouvre le bon écran. *VPN permanent* connecte
+  dès l'allumage, au serveur recommandé. *Bloquer les connexions sans VPN* coupe Internet tant que
+  Tunnel n'est pas connecté, et l'accès direct aux appareils de la maison dans tous les cas.
+- Si un autre VPN prend la place de Tunnel sur Android, l'app affiche « Non protégé » et ne la reprend
+  pas toute seule.
+
+**Le moteur Android** est celui de WireGuard, avec notre filtre devant : c'est lui qui jette les paquets
+des applis coupées. GitHub le compile à chaque version, depuis les sources officielles dont l'empreinte
+est vérifiée. Le filtre demande à Android à quelle appli est chaque connexion, et ne note rien.
 
 **Les mises à jour.** Chaque version est signée. Sur Linux, la signature est revérifiée à chaque
 ouverture, et une version modifiée sur le disque n'est jamais lancée. Une version qui plante deux
@@ -167,12 +172,14 @@ indispensable.
 | Dossier | Contenu |
 |---|---|
 | `linux/` | L'app GTK (`tunnel.py`) et le lanceur qui vérifie les mises à jour (`lanceur.py`) |
-| `android/` | L'app Kotlin, avec la bibliothèque officielle WireGuard |
+| `android/` | L'app Kotlin |
+| `android/moteur/` | Son moteur en Go : WireGuard, et le filtre qui coupe les applis |
 | `outils/` | Construction, signature et essais |
 
 ```bash
 python3 linux/lanceur.py                      # lancer l'app Linux sans l'installer
 python3 -m unittest discover linux/tests      # tests rapides
+android/moteur/compiler.sh                    # compiler le moteur Android (il faut le NDK)
 cd android && ./gradlew assembleDebug         # construire l'app Android
 ```
 
@@ -198,5 +205,6 @@ mises à jour. Pour publier depuis une copie du dépôt, change aussi l'adresse 
 
 ## Crédits
 
-[WireGuard](https://www.wireguard.com/) (marque déposée de Jason A. Donenfeld) et sa bibliothèque
-Android, GTK et libadwaita, NetworkManager, ZXing pour la lecture des QR codes.
+[WireGuard](https://www.wireguard.com/) (marque déposée de Jason A. Donenfeld), dont le moteur Android est
+repris dans `android/moteur` avec ses licences, GTK et libadwaita, NetworkManager, ZXing pour la lecture
+des QR codes.

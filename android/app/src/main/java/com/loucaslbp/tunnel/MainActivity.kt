@@ -509,13 +509,9 @@ private fun FeuilleReglages(
     var mieux by remember { mutableStateOf(reglages.meilleurAuDemarrage) }
     var veille by remember { mutableStateOf(reglages.veille) }
     var confirme by remember { mutableStateOf(false) }
-    var permanent by remember { mutableStateOf(false) }
-    val blocage = etat.connecte && etat.blocage
-    val portee = rememberCoroutineScope()
-    LifecycleResumeEffect(etat.connecte) {
-        portee.launch { permanent = withContext(Dispatchers.IO) { Vpn.permanent() } }
-        onPauseOrDispose { }
-    }
+    val permanent = reglageAndroid(etat, Vpn::permanent)
+    val blocage = reglageAndroid(etat, Vpn::blocage)
+    val coupees = remember { Applis.presentes(contexte, reglages.coupees).size }
 
     @Composable
     fun ligne(titre: String, detail: String? = null, fin: @Composable (() -> Unit)? = null, action: () -> Unit) =
@@ -547,10 +543,10 @@ private fun FeuilleReglages(
             ligne(
                 "Couper Internet à des applis",
                 when {
-                    reglages.coupees.isEmpty() -> "Elles ne se connectent plus, ni par le VPN, ni en direct"
-                    !blocage -> "Rien n'est coupé pour l'instant : ouvre pour voir ce qu'il manque"
-                    etat.coupees.size == 1 -> "1 appli coupée"
-                    else -> "${etat.coupees.size} applis coupées"
+                    coupees == 0 -> "Elles ne se connectent plus, ni par le VPN, ni en direct"
+                    !etat.connecte -> "Rien n'est coupé tant que Tunnel n'est pas connecté"
+                    coupees == 1 -> "1 appli coupée"
+                    else -> "$coupees applis coupées"
                 },
                 action = applis
             )
@@ -561,7 +557,7 @@ private fun FeuilleReglages(
             )
             ligne(
                 "Accès au réseau local",
-                if (blocage) "Sans effet : Android bloque tout ce qui ne passe pas par le VPN"
+                if (blocage) "Sans effet tant que « Bloquer les connexions sans VPN » est activé dans Android"
                 else "Pour joindre ton NAS ou ta domotique à la maison, hors du VPN",
                 { Switch(local, ::changeLocal, Modifier.semantics { contentDescription = "Accès au réseau local" }) }
             ) { changeLocal(!local) }
@@ -569,9 +565,10 @@ private fun FeuilleReglages(
                 "Démarrer avec le téléphone",
                 when {
                     blocage -> "Activé dans Android, et Internet est coupé sans VPN"
-                    permanent -> "Activé dans Android. Le blocage, dans le même écran, coupe Internet sans VPN."
+                    permanent -> "Activé dans Android. Le blocage, dans le même écran, coupe Internet sans VPN, " +
+                        "mais aussi l'accès direct à ta maison."
                     else -> "Dans Android, touche la roue à côté de Tunnel, puis active « VPN permanent ». " +
-                        "Le blocage, juste dessous, coupe Internet sans VPN."
+                        "Le blocage, juste dessous, coupe Internet sans VPN, mais aussi l'accès direct à ta maison."
                 }
             ) { ouvrir(contexte, Intent(Settings.ACTION_VPN_SETTINGS)) }
             ligne(

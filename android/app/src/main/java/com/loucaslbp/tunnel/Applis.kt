@@ -28,7 +28,7 @@ object Applis {
             .sortedBy { simple(it.nom) }
     }
 
-    /** Celles de [paquets] encore installées, et leur uid. Une seule absente empêcherait le tunnel de s'ouvrir. */
+    /** Celles de [paquets] encore installées, et leur uid. */
     fun presentes(context: Context, paquets: Set<String>): Map<String, Int> = paquets.mapNotNull {
         try {
             it to context.packageManager.getPackageUid(it, 0)
