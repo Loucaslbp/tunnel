@@ -7,8 +7,13 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -66,14 +71,30 @@ class EssaiTest {
             Intent(app, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         )
-        val ouverte = telephone.wait(Until.hasObject(By.text("Réglages")), 40_000) == true
-        if (!ouverte) {
-            photo("0-echec")
-            val vue = ByteArrayOutputStream().also(telephone::dumpWindowHierarchy).toString("UTF-8")
-            fail("l'app ne s'affiche pas : " + Regex("""(package|text)="([^"]+)"""").findAll(vue)
-                .map { it.groupValues[2] }.distinct().joinToString())
-        }
+        voir("Réglages")
     }
+
+    private fun voir(texte: String) {
+        if (telephone.wait(Until.hasObject(By.text(texte)), 40_000) == true) return
+        photo("0-echec")
+        val vue = ByteArrayOutputStream().also(telephone::dumpWindowHierarchy).toString("UTF-8")
+        fail("« $texte » ne s'affiche pas. À l'écran : " + Regex("""(package|text)="([^"]+)"""").findAll(vue)
+            .map { it.groupValues[2] }.distinct().joinToString())
+    }
+
+    private fun toucher(texte: String) {
+        voir(texte)
+        telephone.findObject(By.text(texte)).click()
+    }
+
+    /** Un essai raté ne laisse pas son tunnel ouvert au suivant. */
+    @After
+    fun fermer() {
+        Vpn.deconnecter()
+        attendre("déconnexion") { !Vpn.etat.value.connecte && Vpn.etat.value.occupe == null }
+    }
+
+    private fun surLeDisque() = File(app.dataDir, "shared_prefs/tunnel.xml").readText()
 
     @Test
     fun clesChiffreesSurLeTelephone() {
@@ -81,7 +102,7 @@ class EssaiTest {
         assertEquals("secret", Coffre.dechiffrer(coffre))
         assertNull(Coffre.dechiffrer(coffre.dropLast(6) + "AAAAAA"))
         Reglages(app).conf = Configs.lire(conf)
-        val fichier = File(app.dataDir, "shared_prefs/tunnel.xml").readText()
+        val fichier = surLeDisque()
         val cle = Regex("PrivateKey = (\\S+)").find(conf)!!.groupValues[1]
         assertTrue("config" in fichier || "conf" in fichier)
         assertFalse("clé en clair sur le disque", cle in fichier)
@@ -136,6 +157,44 @@ class EssaiTest {
         assertEquals(londres, Serveur.lire(londres.json()))
     }
 
+    /** Même cas que test_compte, dans linux/tests/test_tunnel.py. */
+    @Test
+    fun lectureDuCompte() {
+        val infos = JSONObject(
+            """{"result": "ok", "user": {"expiration_days": "1089"}, "sessions": [{
+                "device_name": "nas", "server_name": "Kaveh", "server_location": "Zurich",
+                "server_country_code": "CH", "vpn_ip": "10.1.2.3", "connected_since_unix": 1000,
+                "speed_read": 1000000, "speed_write": "125000"}]}"""
+        )
+        val appareils = JSONObject(
+            """{"devices": [
+                {"name": "nas", "vpn_last_to_date": "1970-01-01 00:00:05"}, {"name": "neuf"},
+                {"name": "pcp", "vpn_last_to_date": "1970-01-01 01:00:00"},
+                {"name": "pixel", "vpn_last_to_unix": 8000, "vpn_last_to_date": "n'importe quoi"}]}"""
+        )
+        val c = CompteAirVpn.resumer(infos, appareils, 10_000)
+        assertEquals("1 connexion sur 5. Abonnement : encore 1089 jours.", c.resume)
+        assertEquals(
+            listOf(
+                Triple("nas", "Kaveh", 9000L), Triple("pixel", null, 2000L), Triple("pcp", null, 6400L),
+                Triple("neuf", null, null)
+            ), c.appareils.map { Triple(it.nom, it.serveur, it.age) }
+        )
+        assertEquals(1.0 to 8.0, c.appareils[0].run { recoit to envoie })
+        assertEquals(
+            listOf(
+                "Suisse, Zurich (Kaveh)\nDepuis 2 h, ↓ 1,0  ↑ 8,0 Mbit/s", "Vu il y a 33 min", "Vu il y a 1 h",
+                "Jamais connecté"
+            ), c.appareils.map { it.detail }
+        )
+        val sansDate = JSONObject("""{"user": {"expiration_days": null}}""")
+        assertEquals(Compte(null, emptyList()), CompteAirVpn.resumer(sansDate, JSONObject(), 0))
+        assertEquals(
+            listOf("moins d'une minute", "1 min", "1 jour", "2 jours"),
+            listOf(5L, 60L, 86_400L, 200_000L).map(::ecrireDuree)
+        )
+    }
+
     /**
      * « VPN permanent » : au démarrage du téléphone, Android réveille le service de l'app.
      * Le serveur recommandé est en panne : l'app doit passer au suivant toute seule.
@@ -167,8 +226,6 @@ class EssaiTest {
         attendre("reprise du dernier serveur") {
             Vpn.etat.value.serveur?.nom == hote.nom && Vpn.etat.value.ip != null
         }
-        Vpn.deconnecter()
-        attendre("déconnexion") { !Vpn.etat.value.connecte && Vpn.etat.value.occupe == null }
     }
 
     /** Le serveur en cours sature : l'app en change, mais reste dans un pays choisi à la main. */
@@ -196,8 +253,6 @@ class EssaiTest {
         assertTrue("départ pour le meilleur serveur : ${Vpn.etat.value}", protegePar("Baiduri"))
         runBlocking { Vpn.veiller() }
         assertTrue("celui-là va bien, on y reste : ${Vpn.etat.value}", protegePar("Baiduri"))
-        Vpn.deconnecter()
-        attendre("déconnexion") { !Vpn.etat.value.connecte && Vpn.etat.value.occupe == null }
     }
 
     @Test
@@ -210,12 +265,16 @@ class EssaiTest {
         assertEquals("ouvert", joindre("10.0.2.2", 8137))
         assertTrue("sans VPN, un ping passe", pingOrdinaire())
 
+        // Question posée trop tôt, donc en direct : AirVPN répond non, et l'app doit la reposer.
+        val tropTot = CoroutineScope(Dispatchers.IO).async { AirVpn.ipVisible() }
+        Thread.sleep(500)
         Vpn.connecter(hote)
         attendre("connexion") { Vpn.etat.value.connecte && Vpn.etat.value.occupe == null }
         attendre("réponse dans le tunnel") { joindre("10.128.0.1", 80) == "A" }
         assertEquals("10.128.0.1", InetAddress.getByName("essai.exemple").hostAddress)
         assertNull("rien ne contourne le tunnel", joindre("10.0.2.2", 8137))
         attendre("l'app se voit protégée") { Vpn.etat.value.ip == "203.0.113.42" }
+        assertEquals("203.0.113.42", runBlocking { tropTot.await() })
         assertFalse("un ping ordinaire non plus", pingOrdinaire())
         val pings = runBlocking { Pings.mesurer(mapOf("direct" to "10.0.2.2", "mort" to "192.0.2.1")) }
         assertEquals("ping mesuré à côté du tunnel, sans le couper", setOf("direct"), pings.keys)
@@ -229,8 +288,7 @@ class EssaiTest {
         assertEquals("le réseau local reste joignable", "ouvert", joindre("10.0.2.2", 8137))
         reglages.reseauLocal = false
 
-        Vpn.deconnecter()
-        attendre("déconnexion") { !Vpn.etat.value.connecte && Vpn.etat.value.occupe == null }
+        fermer()
         assertEquals("ouvert", joindre("10.0.2.2", 8137))
         assertEquals("dernier serveur retenu", hote, reglages.serveur)
     }
@@ -255,8 +313,6 @@ class EssaiTest {
             "ca/Toronto" to 88, "us/Los Angeles" to 140, "jp/Tokyo" to 235
         )
         ouvrirApp()
-        fun voir(texte: String) =
-            assertTrue("« $texte » s'affiche", telephone.wait(Until.hasObject(By.text(texte)), 30_000) == true)
         voir("Recommandé pour toi")
         photo("2-pays")
         telephone.findObject(By.text("Pourquoi ?")).click()
@@ -289,6 +345,54 @@ class EssaiTest {
         telephone.findObject(By.text("Réglages")).click()
         assertTrue(telephone.wait(Until.hasObject(By.text("Accès au réseau local")), 5_000))
         photo("4-reglages")
+        reglages.majAuto = true
+    }
+
+    /** Le compte est celui d'outils/faux_airvpn.py. */
+    @Test
+    fun ecranCompte() {
+        val reglages = Reglages(app)
+        reglages.majAuto = false
+        reglages.conf = Configs.lire(conf)
+        reglages.favoris = setOf("ch")
+        reglages.cleApi = null
+        ouvrirApp()
+        voir("Suisse")
+        telephone.swipe(360, 1300, 360, 500, 150)
+        fun enHaut() = telephone.hasObject(By.text("Non protégé"))
+        assertFalse("la liste a défilé", enHaut())
+        toucher("Réglages")
+        toucher("Ton compte AirVPN")
+
+        val refus = "AirVPN refuse cette clé. Vérifie qu'elle est bien activée."
+        fun essayer(cle: String) {
+            telephone.wait(Until.findObject(By.clazz("android.widget.EditText")), 10_000)!!.text = cle
+            telephone.wait(Until.gone(By.text(refus)), 5_000) // le bouton remonte quand le refus s'efface
+            toucher("Enregistrer")
+        }
+        essayer("mauvaise clé")
+        voir(refus)
+        photo("4b-compte-refus")
+        assertNull("clé refusée, donc pas gardée", reglages.cleApi)
+        essayer("cle-d-essai")
+        voir("2 connexions sur 5. Abonnement : encore 1089 jours.")
+        voir("pcp (ce téléphone)")
+        photo("4c-compte")
+        assertEquals("cle-d-essai", reglages.cleApi)
+        assertFalse("clé API en clair sur le disque", "cle-d-essai" in surLeDisque())
+
+        telephone.findObject(By.desc("Déconnecter nas")).click()
+        voir("Déconnecter nas ?")
+        toucher("Déconnecter")
+        voir("1 connexion sur 5. Abonnement : encore 1089 jours.")
+        voir("Vu il y a moins d'une minute")
+        assertFalse(telephone.hasObject(By.desc("Déconnecter nas")))
+        photo("4d-compte-coupe")
+
+        telephone.pressBack()
+        voir("Réglages")
+        assertFalse("la liste a gardé sa position", enHaut())
+        reglages.cleApi = null
         reglages.majAuto = true
     }
 }

@@ -75,8 +75,9 @@ Tunnel te demande une seule fois si tu es chez toi. Si tu coupes l'accès à la 
 jusqu'au prochain réseau.
 
 **Pour voir qui utilise ton compte**, crée une clé API sur
-[AirVPN](https://airvpn.org/apisettings/), active-la, puis colle-la en bas de l'onglet **Appareils**.
-Elle donne accès à ton compte : ne la partage avec personne.
+[AirVPN](https://airvpn.org/apisettings/), active-la, puis colle-la en bas de l'onglet **Appareils**
+du PC, ou dans **Réglages > Ton compte AirVPN** sur le téléphone. Elle donne accès à ton compte : ne
+la partage avec personne.
 
 **Avec Rethink sur Android**, qui bloque les applis : Android n'accepte qu'un VPN à la fois, donc
 Tunnel et Rethink ne peuvent pas tourner ensemble. Scanne plutôt le QR code du téléphone dans
@@ -120,9 +121,9 @@ vers les serveurs d'AirVPN et personne d'autre.
 **Où tu es.** Avec l'accès automatique à la maison, Tunnel reconnaît la box du lieu à son adresse
 matérielle, quitte à lui envoyer un paquet vide. Il la note sur ce PC et ne la donne à personne.
 
-**Tes clés.** Sur Linux, elles sont dans le trousseau chiffré du système, comme ta clé API si tu en
-ajoutes une. Pendant la connexion, NetworkManager les garde en mémoire vive, jamais sur le disque. Sur Android, elles sont chiffrées
-par Android Keystore et exclues des sauvegardes Google.
+**Tes clés**, clé API comprise. Sur Linux, elles sont dans le trousseau chiffré du système. Pendant la
+connexion, NetworkManager garde celles du VPN en mémoire vive, jamais sur le disque. Sur Android,
+elles sont chiffrées par Android Keystore et exclues des sauvegardes Google.
 
 **Les fuites.** Tout le trafic passe dans le tunnel, DNS et IPv6 compris. Si le serveur tombe,
 rien ne sort en clair. Sur Linux, tout est bloqué pendant un changement de pays.

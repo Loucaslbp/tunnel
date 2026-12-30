@@ -136,6 +136,7 @@ fun Ecran(activite: MainActivity) {
     var explique by rememberSaveable { mutableStateOf(false) }
     var recherche by rememberSaveable { mutableStateOf("") }
     var montreReglages by rememberSaveable { mutableStateOf(false) }
+    var montreCompte by rememberSaveable { mutableStateOf(false) }
     var alerte by remember { mutableStateOf<String?>(null) }
     var chiffre by remember { mutableStateOf<String?>(null) }
 
@@ -246,7 +247,8 @@ fun Ecran(activite: MainActivity) {
         fichier.launch(arrayOf("*/*"))
     }
 
-    Scaffold(
+    if (montreCompte) PageCompte(reglages, conf?.let(Configs::adresse), { alerte = it }) { montreCompte = false }
+    else Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
                 title = { Text("Tunnel") },
@@ -346,6 +348,7 @@ fun Ecran(activite: MainActivity) {
     if (montreReglages) FeuilleReglages(
         reglages, etat, conf != null,
         fermer = { montreReglages = false },
+        compte = { montreReglages = false; montreCompte = true },
         actualiser = { montreReglages = false; forcer = true; lectures++ },
         chercherMaj = { montreReglages = false; Maj.chercher(activite, demande = true) },
         scanner = { montreReglages = false; scanner() },
@@ -476,9 +479,9 @@ private fun Etat(
 }
 
 @Composable
-private fun Ligne(
-    icone: String, titre: String, detail: String, actif: Boolean, action: () -> Unit, choisie: Boolean = false,
-    fin: @Composable () -> Unit = {}
+fun Ligne(
+    icone: String, titre: String, detail: String, actif: Boolean = true, action: (() -> Unit)? = null,
+    choisie: Boolean = false, fin: @Composable () -> Unit = {}
 ) {
     ListItem(
         headlineContent = { Text(titre) },
@@ -487,15 +490,15 @@ private fun Ligne(
         trailingContent = { Row(verticalAlignment = Alignment.CenterVertically) { fin() } },
         colors = if (choisie) ListItemDefaults.colors(MaterialTheme.colorScheme.secondaryContainer)
         else ListItemDefaults.colors(),
-        modifier = Modifier.clickable(enabled = actif, onClick = action)
+        modifier = if (action == null) Modifier else Modifier.clickable(enabled = actif, onClick = action)
     )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FeuilleReglages(
-    reglages: Reglages, etat: Etat, aUneConf: Boolean, fermer: () -> Unit, actualiser: () -> Unit,
-    chercherMaj: () -> Unit, scanner: () -> Unit, fichier: () -> Unit, oublier: () -> Unit
+    reglages: Reglages, etat: Etat, aUneConf: Boolean, fermer: () -> Unit, compte: () -> Unit,
+    actualiser: () -> Unit, chercherMaj: () -> Unit, scanner: () -> Unit, fichier: () -> Unit, oublier: () -> Unit
 ) {
     val contexte = LocalContext.current
     var local by remember { mutableStateOf(reglages.reseauLocal) }
@@ -541,6 +544,11 @@ private fun FeuilleReglages(
                 auto = v
                 reglages.majAuto = v
             }
+            ligne(
+                "Ton compte AirVPN",
+                "Les appareils connectés, leur serveur, leur débit, et tes jours d'abonnement restants",
+                action = compte
+            )
             ligne(
                 "Accès au réseau local", "Pour joindre ton NAS ou ta domotique à la maison, hors du VPN",
                 { Switch(local, ::changeLocal, Modifier.semantics { contentDescription = "Accès au réseau local" }) }
@@ -622,7 +630,7 @@ private fun installerMaj(activite: MainActivity) {
     )
 }
 
-private fun ouvrir(contexte: Context, intent: Intent) {
+fun ouvrir(contexte: Context, intent: Intent) {
     try {
         contexte.startActivity(intent)
     } catch (_: ActivityNotFoundException) {
