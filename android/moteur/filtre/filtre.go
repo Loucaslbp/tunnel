@@ -41,7 +41,9 @@ type paquet struct {
 type Filtre struct {
 	// Proprietaire donne l'uid de l'appli à qui est une connexion, ou un nombre négatif s'il est inconnu.
 	Proprietaire func(protocole uint8, source, destination netip.AddrPort) int
-	etat         atomic.Pointer[etat] // nil : rien à filtrer
+	// Maison dit si une adresse se joint par la box, et non par AirVPN.
+	Maison func(netip.Addr) bool
+	etat   atomic.Pointer[etat] // nil : rien à filtrer
 
 	verrou     sync.Mutex
 	interieure tun.Device
@@ -50,6 +52,7 @@ type Filtre struct {
 
 type etat struct {
 	proprietaire func(uint8, netip.AddrPort, netip.AddrPort) int
+	maison       func(netip.Addr) bool
 	coupees      map[int]bool // par uid
 	connues      map[connexion]verdict
 }
@@ -65,7 +68,7 @@ func (f *Filtre) Couper(uids []int) {
 		f.etat.Store(nil)
 		return
 	}
-	e := &etat{f.Proprietaire, map[int]bool{}, map[connexion]verdict{}}
+	e := &etat{f.Proprietaire, f.Maison, map[int]bool{}, map[connexion]verdict{}}
 	for _, uid := range uids {
 		e.coupees[uid] = true
 	}
@@ -85,14 +88,16 @@ func (f *Filtre) Devant(t tun.Device) tun.Device {
 
 // Rompre ferme les connexions TCP en cours, comme si les serveurs d'en face avaient raccroché. Au bout d'un autre
 // tunnel, elles ne mènent plus à rien. Une appli qui parle s'en aperçoit, mais pas celle qui attend : les
-// notifications Google n'arriveraient plus pendant plusieurs minutes.
+// notifications Google n'arriveraient plus pendant plusieurs minutes. Celles de la maison, elles, continuent.
 func (f *Filtre) Rompre() {
 	f.verrou.Lock()
 	defer f.verrou.Unlock()
 	for c, recu := range f.ouvertes {
-		f.interieure.Write([][]byte{raccrocher(c, recu)}, 0)
+		if !f.Maison(c.destination.Addr()) {
+			f.interieure.Write([][]byte{raccrocher(c, recu)}, 0)
+			delete(f.ouvertes, c)
+		}
 	}
-	clear(f.ouvertes)
 }
 
 // suivre retient où en est une connexion TCP, de son premier paquet au dernier.
@@ -141,7 +146,7 @@ func (e *etat) passe(p paquet) bool {
 	switch {
 	case p.protocole == fragment:
 		return e.connues[p.connexion].passe
-	case p.destination.Port() == 53 && p.destination.Addr().IsPrivate():
+	case p.destination.Port() == 53 && p.destination.Addr().IsPrivate() && !e.maison(p.destination.Addr()):
 		// Le DNS du VPN répond à tous. Sinon, Android ferait attendre les autres applis qui posent la même
 		// question.
 	case p.protocole == tcp || p.protocole == udp:
