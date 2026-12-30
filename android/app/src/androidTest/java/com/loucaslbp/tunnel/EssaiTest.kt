@@ -483,9 +483,11 @@ class EssaiTest {
         reglages.cleApi = null
         ouvrirApp()
         voir("Suisse")
-        telephone.swipe(360, 1300, 360, 500, 150)
         fun enHaut() = telephone.hasObject(By.text("Non protégé"))
-        assertFalse("la liste a défilé", enHaut())
+        attendre("la liste défile") {
+            telephone.swipe(360, 1300, 360, 500, 150)
+            !enHaut()
+        }
         toucher("Réglages")
         toucher("Ton compte AirVPN")
 

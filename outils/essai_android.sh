@@ -85,6 +85,8 @@ echo "::endgroup::"
 echo "Tests dans l'émulateur"
 adb install -r "$sorties/essai/app-essai.apk"
 adb install -r "$sorties/androidTest/essai/app-essai-androidTest.apk"
+# Le cobaye tourne en arrière-plan, où Android prive d'Internet les applis soumises à l'économie d'énergie
+adb shell cmd deviceidle whitelist +$app.test
 adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" \
     $app.test/androidx.test.runner.AndroidJUnitRunner | tee "$tmp/tests.log"
 for f in $(adb shell 'ls /sdcard/Download/tunnel-*.png' 2>/dev/null | tr -d '\r'); do
