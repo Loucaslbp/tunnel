@@ -17,7 +17,9 @@ app claire, et prépare aussi les configs de tes autres machines (NAS, télépho
 - **Change de serveur s'il sature**, si tu l'actives : vérification toutes les 15 minutes.
 - **Qui utilise ton compte** : les appareils connectés, leur serveur, leur débit, et un bouton pour
   en déconnecter un à distance.
-- **Couper Internet à des applis** de ton choix, et joindre quand même ta maison en direct (Android).
+- **Couper Internet à des applis** de ton choix (Android).
+- **Ta maison en direct, seulement chez toi** : le téléphone joint ton NAS ou ta domotique sans couper le
+  VPN, et cet accès se ferme tout seul ailleurs (Android).
 - **Tes autres machines** : bloc Docker prêt pour Gluetun, QR code pour le téléphone, fichier
   `.conf`, ou fichier protégé par mot de passe pour un ami.
 - **Se met à jour tout seul** à l'ouverture.
@@ -80,6 +82,11 @@ jusqu'au prochain réseau.
 du PC, ou dans **Réglages > Ton compte AirVPN** sur le téléphone. Elle donne accès à ton compte : ne
 la partage avec personne.
 
+**Pour joindre ton NAS ou ta domotique depuis le téléphone**, ouvre **Réglages > Accès au réseau
+local** et choisis **Chez moi**. Quand tu es à la maison, touche **Je suis chez moi** : Tunnel retient ce
+réseau. L'accès s'y ouvre tout seul, et se ferme ailleurs. *Bloquer les connexions sans VPN*, dans Android,
+bloque aussi cet accès.
+
 **Pour couper Internet à des applis** sur Android, ouvre **Réglages > Couper Internet à des applis**
 et coche-les. C'est immédiat, et ça tient tant que Tunnel est connecté. Pour qu'il le soit toujours,
 active *VPN permanent* dans Android : la page t'y emmène.
@@ -89,8 +96,7 @@ active *VPN permanent* dans Android : la page t'y emmène.
 - À l'allumage, tout passe en direct pendant quelques secondes, le temps que Tunnel se connecte.
   *Bloquer les connexions sans VPN* évite ça, mais le téléphone ne joint alors plus les appareils de la
   maison (NAS, domotique, Chromecast).
-- Pour joindre ces appareils, active **Réglages > Accès au réseau local**. Une appli coupée les joint
-  aussi.
+- Quand l'accès au réseau local est ouvert, une appli coupée joint aussi ces appareils.
 - Ses notifications peuvent encore arriver, car elles passent par les services Google. Couper ces
   services arrête celles de toutes tes applis.
 
@@ -137,6 +143,11 @@ vers les serveurs d'AirVPN et personne d'autre.
 **Où tu es.** Avec l'accès automatique à la maison, Tunnel reconnaît la box du lieu à son adresse
 matérielle, quitte à lui envoyer un paquet vide. Il la note sur ce PC et ne la donne à personne.
 
+Le téléphone reconnaît la box à l'adresse IPv6 qu'elle annonce sur son réseau, sans demander ta position, et
+la garde pour lui. Sans IPv6, il ne voit que des adresses communes à beaucoup de box : une autre du même
+modèle serait prise pour la tienne. Et ce n'est pas une preuve : quelqu'un qui connaît ta box pourrait
+l'imiter. Il n'y gagnerait que cet accès, pas le reste de ton trafic.
+
 **Tes clés**, clé API comprise. Sur Linux, elles sont dans le trousseau chiffré du système. Pendant la
 connexion, NetworkManager garde celles du VPN en mémoire vive, jamais sur le disque. Sur Android,
 elles sont chiffrées par Android Keystore et exclues des sauvegardes Google.
@@ -151,6 +162,8 @@ pendant un changement de pays, rien ne sort en clair.
 - Sur Android, **Réglages > Démarrer avec le téléphone** ouvre le bon écran. *VPN permanent* connecte
   dès l'allumage, au serveur recommandé. *Bloquer les connexions sans VPN* coupe Internet tant que
   Tunnel n'est pas connecté, et l'accès direct aux appareils de la maison dans tous les cas.
+- Sur Android, quand l'accès au réseau local s'ouvre ou se ferme, tout passe en direct pendant environ un
+  vingtième de seconde. Ça vient d'Android, et Tunnel n'y peut rien.
 - Si un autre VPN prend la place de Tunnel sur Android, l'app affiche « Non protégé » et ne la reprend
   pas toute seule.
 
