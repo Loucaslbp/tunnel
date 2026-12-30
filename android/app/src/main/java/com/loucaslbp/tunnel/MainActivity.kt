@@ -138,6 +138,7 @@ fun Ecran(activite: MainActivity) {
     var montreReglages by rememberSaveable { mutableStateOf(false) }
     var montreApplis by rememberSaveable { mutableStateOf(false) }
     var montreCompte by rememberSaveable { mutableStateOf(false) }
+    var montreLocal by rememberSaveable { mutableStateOf(false) }
     var alerte by remember { mutableStateOf<String?>(null) }
     var chiffre by remember { mutableStateOf<String?>(null) }
 
@@ -250,6 +251,7 @@ fun Ecran(activite: MainActivity) {
 
     if (montreApplis) PageApplis(reglages, etat) { montreApplis = false }
     else if (montreCompte) PageCompte(reglages, conf?.let(Configs::adresse), { alerte = it }) { montreCompte = false }
+    else if (montreLocal) PageLocal(reglages, etat) { montreLocal = false }
     else Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
@@ -352,6 +354,7 @@ fun Ecran(activite: MainActivity) {
         fermer = { montreReglages = false },
         applis = { montreReglages = false; montreApplis = true },
         compte = { montreReglages = false; montreCompte = true },
+        local = { montreReglages = false; montreLocal = true },
         actualiser = { montreReglages = false; forcer = true; lectures++ },
         chercherMaj = { montreReglages = false; Maj.chercher(activite, demande = true) },
         scanner = { montreReglages = false; scanner() },
@@ -501,10 +504,10 @@ fun Ligne(
 @Composable
 private fun FeuilleReglages(
     reglages: Reglages, etat: Etat, aUneConf: Boolean, fermer: () -> Unit, applis: () -> Unit, compte: () -> Unit,
-    actualiser: () -> Unit, chercherMaj: () -> Unit, scanner: () -> Unit, fichier: () -> Unit, oublier: () -> Unit
+    local: () -> Unit, actualiser: () -> Unit, chercherMaj: () -> Unit, scanner: () -> Unit, fichier: () -> Unit,
+    oublier: () -> Unit
 ) {
     val contexte = LocalContext.current
-    var local by remember { mutableStateOf(reglages.reseauLocal) }
     var auto by remember { mutableStateOf(reglages.majAuto) }
     var mieux by remember { mutableStateOf(reglages.meilleurAuDemarrage) }
     var veille by remember { mutableStateOf(reglages.veille) }
@@ -523,11 +526,6 @@ private fun FeuilleReglages(
 
     ModalBottomSheet(fermer, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            fun changeLocal(v: Boolean) {
-                local = v
-                reglages.reseauLocal = v
-                if (etat.connecte) etat.serveur?.let { Vpn.connecter(it) }
-            }
             fun changeMieux(v: Boolean) {
                 mieux = v
                 reglages.meilleurAuDemarrage = v
@@ -558,9 +556,9 @@ private fun FeuilleReglages(
             ligne(
                 "Accès au réseau local",
                 if (blocage) "Sans effet tant que « Bloquer les connexions sans VPN » est activé dans Android"
-                else "Pour joindre ton NAS ou ta domotique à la maison, hors du VPN",
-                { Switch(local, ::changeLocal, Modifier.semantics { contentDescription = "Accès au réseau local" }) }
-            ) { changeLocal(!local) }
+                else "${reglages.acces.titre}. Pour joindre ton NAS ou ta domotique en direct, hors du VPN",
+                action = local
+            )
             ligne(
                 "Démarrer avec le téléphone",
                 when {

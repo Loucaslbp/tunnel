@@ -3,10 +3,13 @@ package com.loucaslbp.tunnel
 import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
@@ -20,11 +23,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 class Appli : Application() {
@@ -40,6 +48,7 @@ data class Etat(
     val occupe: String? = null, // texte de l'action en cours
     val ip: String? = null, // IP visible, confirmée par AirVPN
     val verifie: Boolean = false, // AirVPN a été interrogé depuis la connexion
+    val local: Boolean = false, // les appareils du réseau local se joignent en direct
     val erreur: String? = null
 )
 
@@ -51,6 +60,7 @@ object Vpn {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val verrou = Mutex()
     private val interne = MutableStateFlow(Etat())
+    private val ici = MutableStateFlow<Lieu?>(null) // null : Android n'a encore rien dit
     private lateinit var reglages: Reglages
     private lateinit var app: Context
     private var verification: Job? = null
@@ -59,12 +69,22 @@ object Vpn {
     private var coupees = emptySet<Int>() // uid des applis que le moteur coupe
     private val vues = mutableSetOf<Int>() // uid que le filtre a vus passer depuis que cette liste a changé
     val etat = interne.asStateFlow()
+    val lieu = ici.asStateFlow()
     val reseaux: ConnectivityManager by lazy { app.getSystemService(ConnectivityManager::class.java) }
 
     fun demarrer(context: Context) {
         app = context.applicationContext
         reglages = Reglages(context)
         interne.update { it.copy(serveur = reglages.serveur) }
+        scope.launch {
+            // Si Android refusait cette écoute, tant pis : une app qui plante au démarrage ne se met plus à jour.
+            lieux().catch { }.distinctUntilChanged().collectLatest {
+                ici.value = it
+                delay(3000) // l'IPv6 arrive parfois après l'IPv4
+                ici.value = it.copy(pose = true)
+            }
+        }
+        scope.launch { ici.collect { constater() } }
         // Rien quand l'écran est éteint. Et ces petites attentes ne réveillent jamais le téléphone.
         val ecran = context.getSystemService(PowerManager::class.java)
         scope.launch {
@@ -112,12 +132,12 @@ object Vpn {
                 note(actuel, pings[actuel.lieu]) <= 2 * note(meilleur, pings[meilleur.lieu])
             ) return
             ouvrir(meilleur).join()
-            verification?.join()
+            attendreReponse()
             if (etat.value.ip != null) {
                 pays = AirVpn.pays(app).first
                 pings = Pings.actualiser(app, pays)
             }
-            if (!etat.value.verifie) return // déconnecté entre-temps
+            if (!etat.value.connecte) return // déconnecté entre-temps
         }
     }
 
@@ -139,10 +159,13 @@ object Vpn {
             if (!e.connecte || e.occupe != null) return
             val nouveau = remplacant(pays, e.serveur ?: return, reglages.voulu, reglages.pings, evites()) ?: return
             ouvrir(nouveau).join()
-            verification?.join()
+            attendreReponse()
             if (etat.value.ip != null || !etat.value.verifie) return
         }
     }
+
+    /** La réponse d'AirVPN, même si un changement de réseau fait reposer la question. */
+    private suspend fun attendreReponse() = etat.first { it.verifie || !it.connecte }
 
     /** Ce qui passe dans le tunnel en ce moment, en Mbit/s, mesuré sur 3 secondes. */
     private suspend fun debit(): Double {
@@ -177,10 +200,11 @@ object Vpn {
             val conf = reglages.conf ?: throw Erreur("Ajoute d'abord ta config AirVPN.")
             if (VpnService.prepare(app) != null) throw Erreur("Ouvre Tunnel et autorise la connexion VPN.")
             appliquerCoupures()
-            Moteur.ouvrir(ServiceVpn.lancer(app), Configs.pour(conf, serveur.ip, reglages.reseauLocal))
+            val local = accesVoulu()
+            Moteur.ouvrir(ServiceVpn.lancer(app), Configs.pour(conf, serveur.ip, local))
             reglages.serveur = serveur
             reglages.allumage = numeroAllumage()
-            interne.update { it.copy(connecte = true, serveur = serveur, ip = null, verifie = false) }
+            interne.update { it.copy(connecte = true, serveur = serveur, ip = null, verifie = false, local = local) }
             null
         } catch (e: Erreur) {
             e.message
@@ -189,6 +213,14 @@ object Vpn {
         }
         if (Moteur.ouvert) verifier() else fermer()
         interne.update { it.copy(occupe = null, erreur = erreur) }
+    }
+
+    /** Là où on est, faut-il joindre le réseau local en direct ? */
+    private suspend fun accesVoulu() = when (reglages.acces) {
+        Acces.JAMAIS -> false
+        Acces.PARTOUT -> true
+        // Quand Tunnel vient d'être lancé, Android met un instant à dire où on est.
+        Acces.CHEZ_MOI -> withTimeoutOrNull(1000) { ici.filterNotNull().first() }?.cle in reglages.maisons
     }
 
     /** Quand la liste des applis à couper a changé. Le tunnel reste ouvert. */
@@ -231,12 +263,17 @@ object Vpn {
         verification?.cancel()
         Moteur.fermer()
         ServiceVpn.arreter()
-        interne.update { it.copy(connecte = false, ip = null, verifie = false) }
+        interne.update { it.copy(connecte = false, ip = null, verifie = false, local = false) }
     }
 
-    /** Android dit avoir fermé notre VPN. Le temps qu'on l'apprenne, il a pu être rouvert. */
-    fun fermeParAndroid() = scope.launch {
-        verrou.withLock { if (Moteur.ouvert && !VpnService().setUnderlyingNetworks(null)) fermer() }
+    /** Notre VPN a pu être fermé par Android, et l'accès au réseau local ne plus être celui qu'il faut. */
+    fun constater() = scope.launch {
+        verrou.withLock {
+            val e = etat.value
+            if (!e.connecte || e.serveur == null) return@withLock
+            if (!VpnService().setUnderlyingNetworks(null)) return@withLock fermer()
+            if (accesVoulu() != e.local) etablir(e.serveur, "Accès au réseau local…")
+        }
     }
 
     fun verifier() {
@@ -260,6 +297,45 @@ object Vpn {
         // Sauf mention contraire, une demande exclut les VPN.
         val demande = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         reseaux.registerNetworkCallback(demande.build(), ecoute)
+        awaitClose { reseaux.unregisterNetworkCallback(ecoute) }
+    }
+
+    /** Le réseau sous le VPN, chaque fois qu'il change. */
+    private fun lieux() = callbackFlow<Lieu> {
+        val ecoute = object : ConnectivityManager.NetworkCallback() {
+            private var fixe = false
+            private var lu: Lieu? = null
+
+            private fun dire() {
+                lu?.let { trySend(if (fixe) it else Lieu()) }
+            }
+
+            override fun onAvailable(network: Network) {
+                lu = null
+            }
+
+            override fun onCapabilitiesChanged(network: Network, c: NetworkCapabilities) {
+                // Android compte les données d'un partage de connexion, comme celles du réseau mobile.
+                fixe = c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+                    (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+                dire()
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, l: LinkProperties) {
+                val lieu = Lieu.lire(l)
+                // Quand Internet tombe, la box n'annonce plus son IPv6. Si le reste est pareil, on n'a pas bougé.
+                lu = lieu.copy(box = lieu.box ?: lu?.takeIf { it.adresses == lieu.adresses }?.box)
+                dire()
+            }
+
+            override fun onLost(network: Network) {
+                trySend(Lieu())
+            }
+        }
+        // Comme dans enLigne(), les VPN sont exclus. Un seul réseau à la fois : celui dont Android se sert.
+        val demande = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        reseaux.registerBestMatchingNetworkCallback(demande.build(), ecoute, Handler(Looper.getMainLooper()))
         awaitClose { reseaux.unregisterNetworkCallback(ecoute) }
     }
 

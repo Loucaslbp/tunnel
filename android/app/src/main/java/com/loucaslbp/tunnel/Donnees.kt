@@ -193,9 +193,17 @@ class Reglages(context: Context) {
         get() = p.getString("serveur", null)?.let { runCatching { Serveur.lire(JSONObject(it)) }.getOrNull() }
         set(v) = p.edit { putString("serveur", v?.json()?.toString()) }
 
-    var reseauLocal: Boolean
-        get() = p.getBoolean("reseauLocal", false)
-        set(v) = p.edit { putBoolean("reseauLocal", v) }
+    /** Avant ce choix à trois, « reseauLocal » disait oui ou non. */
+    var acces: Acces
+        get() = Acces.entries.find { it.name == p.getString("acces", null) }
+            ?: if (p.getBoolean("reseauLocal", false)) Acces.PARTOUT else Acces.JAMAIS
+        set(v) = p.edit { putString("acces", v.name) }
+
+    /** Les réseaux où on est chez soi : la clé de leur [Lieu], et le nom qu'on leur a donné. */
+    var maisons: Map<String, String>
+        get() = JSONObject(p.getString("maisons", null) ?: "{}")
+            .let { j -> j.keys().asSequence().associateWith(j::getString) }
+        set(v) = p.edit { putString("maisons", JSONObject(v).toString()) }
 
     var tri: Tri
         get() = Tri.entries.find { it.name == p.getString("tri", null) } ?: Tri.CONSEIL

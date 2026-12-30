@@ -103,12 +103,12 @@ class ServiceVpn : VpnService() {
 
     /** Un autre VPN prend la place, ou « VPN permanent » est retiré. */
     override fun onRevoke() {
-        Vpn.fermeParAndroid()
+        Vpn.constater()
     }
 
     override fun onDestroy() {
         actif.compareAndSet(this, null)
-        Vpn.fermeParAndroid()
+        Vpn.constater()
     }
 
     companion object {
