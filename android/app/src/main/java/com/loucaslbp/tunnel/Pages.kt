@@ -2,24 +2,39 @@ package com.loucaslbp.tunnel
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -28,12 +43,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -41,10 +61,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Les pages ouvertes depuis la feuille Réglages.
 
@@ -62,6 +85,118 @@ private fun Page(titre: String, fermer: () -> Unit, contenu: LazyListScope.() ->
             )
         }
     ) { marges -> LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = marges, content = contenu) }
+}
+
+/** Couper Internet à des applis. Le tunnel ne se rouvre qu'une fois, quand on quitte la page ou l'app. */
+@Composable
+fun PageApplis(reglages: Reglages, etat: Etat, fermer: () -> Unit) {
+    val contexte = LocalContext.current
+    var coupees by remember { mutableStateOf(reglages.coupees) }
+    val enTete = remember { coupees } // l'ordre ne bouge pas pendant qu'on coche
+    var applis by remember { mutableStateOf<List<AppliTel>?>(null) }
+    var recherche by rememberSaveable { mutableStateOf("") }
+    var systeme by rememberSaveable { mutableStateOf(false) }
+    var explique by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { applis = withContext(Dispatchers.IO) { Applis.lister(contexte) } }
+    LifecycleStartEffect(Unit) { onStopOrDispose { Vpn.ajusterBlocage() } }
+
+    fun basculer(uid: Int, couper: Boolean) {
+        val ensemble = applis.orEmpty().filter { it.uid == uid }.map { it.paquet }
+        coupees = if (couper) coupees + ensemble else coupees - ensemble
+        reglages.coupees = coupees
+    }
+
+    val mot = simple(recherche.trim())
+    val visibles = remember(applis, mot, systeme) {
+        applis?.filter { mot in simple(it.nom) && (mot.isNotEmpty() || it.systeme == systeme) }
+            ?.sortedBy { it.paquet !in enTete }
+    }
+    val pret = etat.connecte && etat.blocage
+    Page("Couper Internet", fermer) {
+        item("etat") {
+            CarteBlocage(etat, { ouvrir(contexte, Intent(Settings.ACTION_VPN_SETTINGS)) }) { explique = true }
+        }
+        item("recherche") {
+            OutlinedTextField(
+                recherche, { recherche = it }, singleLine = true, shape = CircleShape,
+                placeholder = { Text("Chercher une appli") },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+        }
+        item("genre") {
+            Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+                FilterChip(!systeme, { systeme = false }, { Text("Tes applis") })
+                FilterChip(systeme, { systeme = true }, { Text("Système") })
+            }
+        }
+        if (visibles == null) item("attente") {
+            Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) { CircularProgressIndicator() }
+        }
+        else items(visibles, key = { it.paquet }) { a ->
+            val couper = a.paquet in coupees
+            val coupee = pret && a.paquet in etat.coupees
+            val detail = when {
+                couper && coupee -> "Internet coupé"
+                couper -> if (pret) "Coupée quand tu quittes cette page" else "Pas encore coupée"
+                coupee -> "Rétablie quand tu quittes cette page"
+                a.paquet == Applis.SERVICES_GOOGLE -> "Les couper arrête les notifications de toutes tes applis"
+                else -> null
+            }
+            LigneAppli(a, couper, detail) { basculer(a.uid, it) }
+        }
+    }
+    if (explique) AlertDialog(
+        onDismissRequest = { explique = false },
+        title = { Text("Bon à savoir") },
+        text = { Text(LIMITES, Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = { TextButton(onClick = { explique = false }) { Text("OK") } }
+    )
+}
+
+private const val LIMITES =
+    "C'est tout ou rien : une appli coupée n'a plus Internet du tout, ni par le VPN, ni en direct.\n\n" +
+        "Ses notifications peuvent encore arriver, car elles passent par les services Google. Couper ces " +
+        "services arrête les notifications de toutes tes applis.\n\n" +
+        "Certaines applis vont ensemble pour Android : en couper une coupe les autres.\n\n" +
+        "Avec ce blocage, ton téléphone ne joint plus en direct les appareils de la maison : NAS, domotique, " +
+        "Chromecast. « Accès au réseau local » n'y change rien."
+
+/** Ce qu'il manque pour que les applis soient vraiment coupées. */
+@Composable
+private fun CarteBlocage(etat: Etat, regler: () -> Unit, expliquer: () -> Unit) {
+    val (titre, texte) = when {
+        etat.occupe != null -> "Un instant…" to etat.occupe
+        !etat.connecte -> "Connecte-toi d'abord" to "Android ne coupe les applis que si Tunnel est connecté."
+        !etat.blocage -> "Il manque un réglage d'Android" to
+            "Touche la roue à côté de Tunnel, puis active « VPN permanent » et « Bloquer les connexions sans " +
+            "VPN ». Sans ça, rien n'est coupé."
+        else -> "Choisis les applis à couper" to "Tes choix s'appliquent quand tu quittes cette page."
+    }
+    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
+            Text(titre, style = MaterialTheme.typography.titleMedium)
+            Text(texte, style = MaterialTheme.typography.bodyMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (etat.connecte && !etat.blocage) Button(onClick = regler) { Text("Réglages VPN") }
+                TextButton(onClick = expliquer) { Text("Bon à savoir") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LigneAppli(a: AppliTel, couper: Boolean, detail: String?, basculer: (Boolean) -> Unit) {
+    val contexte = LocalContext.current
+    val icone by produceState<ImageBitmap?>(null, a.paquet) {
+        value = withContext(Dispatchers.IO) { Applis.icone(contexte, a.paquet) }
+    }
+    ListItem(
+        headlineContent = { Text(a.nom) },
+        supportingContent = detail?.let { { Text(it) } },
+        leadingContent = { Box(Modifier.size(40.dp)) { icone?.let { Image(it, null, Modifier.fillMaxSize()) } } },
+        trailingContent = { Switch(couper, null) },
+        modifier = Modifier.toggleable(couper, role = Role.Switch, onValueChange = basculer)
+    )
 }
 
 /** Qui utilise le compte AirVPN. [ici] : l'adresse de ce téléphone dans le VPN. */
