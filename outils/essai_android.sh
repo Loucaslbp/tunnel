@@ -173,12 +173,10 @@ for nom in essai.exemple github.com; do
     echo "  DNS d'une appli coupée, $nom : $(adb shell su "$coupee" ping -c 1 -W 1 $nom 2>&1 | head -1)"
 done
 assez coupee-direct coupee-vpn autre-direct autre-vpn tunnel-direct
-ouvertures() { adb logcat -d -v monotonic -s WireGuard/GoBackend | grep Bringing || true; }
-ouvertures | tee "$tmp/ouvertures"
 [ -s "$tmp/autre-vpn" ] || rater "le tunnel ne s'est pas ouvert tout seul"
 [ ! -s "$tmp/autre-direct" ] || rater "une appli est sortie en direct"
 [ ! -s "$tmp/coupee-direct" ] && [ ! -s "$tmp/coupee-vpn" ] || rater "l'appli coupée a eu Internet"
-[ "$(grep -c UP "$tmp/ouvertures")" = 1 ] || rater "le tunnel s'est rouvert : l'appli y est passée un instant"
+[ "$(adb logcat -d | grep -c 'Bringing tunnel airvpn UP')" = 1 ] || rater "le tunnel s'est rouvert : l'appli y est passée un instant"
 echo "  ok    tunnel ouvert tout seul, et rien pour l'appli coupée dès le départ"
 
 echo "Blocage retiré dans les réglages d'Android"
@@ -195,15 +193,18 @@ toucher() { # touche l'élément de l'écran qui porte ce texte ou ce nom
 }
 adb shell "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -a android.settings.VPN_SETTINGS" >/dev/null
 toucher com.android.settings:id/settings_button
-guetter fuite "$coupee" 10.0.2.2
-guetter retour "$coupee" 10.128.0.1
+# Les paquets de l'appli et l'interface par où ils partent, même si Android jette encore les réponses
+adb shell su 0 tcpdump -i any -nltt icmp and dst 10.0.2.2 >"$tmp/paquets" &
+guetter coupee-direct "$coupee" 10.0.2.2
+guetter retour-vpn "$coupee" 10.128.0.1
 toucher '"Block connections without VPN"'
-attendre_reponse retour
+attendre_reponse retour-vpn
 sleep 10
-assez fuite retour
-ouvertures | tail -2
-[ -s "$tmp/retour" ] || rater "l'appli n'est pas revenue dans le VPN"
-fuite=$(awk 'NR == 1 {debut = $1} END {print int(($1 - debut) * 1000)}' "$tmp/fuite")
+assez coupee-direct retour-vpn
+[ -s "$tmp/retour-vpn" ] && grep -q ' tun' "$tmp/paquets" || rater "l'appli n'est pas revenue dans le VPN"
+fuite=$(awk '$2 !~ /^tun/ {if (!n++) debut = $1; fin = $1} END {print int((fin - debut) * 1000)}' "$tmp/paquets")
+awk '{print $2}' "$tmp/paquets" | uniq -c
+grep -v ' tun' "$tmp/paquets" | sed -n '1p;$p'
 [ "$fuite" -lt 3000 ] || rater "sortie en direct pendant $fuite ms"
 echo "  ok    revenue dans le VPN, après $fuite ms en direct"
 echo "Android : tout est bon."
