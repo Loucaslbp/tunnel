@@ -26,6 +26,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -137,6 +138,10 @@ class EssaiTest {
             reglerAndroid(PERMANENT, false)
         fermer()
     }
+
+    /** Sinon, l'app rouvrirait le tunnel après sa mise à jour, qu'outils/essai_android.sh essaie juste après. */
+    @After
+    fun ranger() = fermer()
 
     private fun fermer() {
         Vpn.deconnecter()
