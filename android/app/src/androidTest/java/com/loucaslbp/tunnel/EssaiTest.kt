@@ -245,6 +245,8 @@ class EssaiTest {
         for (commune in listOf("fe80::1", "fe80::2")) assertNull(Lieu.lire(liaison(ipv4 + commune, ipv4)).box)
         // Un appareil Thread de la maison annonce une route, sans être la box.
         assertNull(Lieu.lire(liaison(ipv4, ipv4, "fd12:3456::/64" to "fe80::aabb:ccff:fedd:eeff")).box)
+        val iphone = "172.20.10.1"
+        assertEquals("partage de connexion", Lieu(), Lieu.lire(liaison(listOf(iphone, BOX), listOf(iphone))))
         assertEquals("rien à reconnaître", Lieu(), Lieu.lire(LinkProperties()))
     }
 
@@ -659,6 +661,13 @@ class EssaiTest {
             toucher("Je suis chez moi")
             attendre("celle-là aussi", 5, ::ouvert)
             assertEquals(BOX, reglages.maisons.keys.last())
+            // Internet tombe : la box ne s'annonce plus, mais on n'a pas bougé.
+            telephone.executeShellCommand("su 0 ip -6 route del default via $BOX dev wlan0 proto 9 metric 4096")
+            attendre("Android ne voit plus la box", 5) {
+                Vpn.reseaux.allNetworks.none { BOX in Vpn.reseaux.getLinkProperties(it).toString() }
+            }
+            Thread.sleep(1000)
+            assertTrue("toujours chez moi : ${Vpn.lieu.value}", ouvert() && Vpn.lieu.value?.box == BOX)
             toucher("Maison 2")
             trouver(By.clazz("android.widget.EditText")).text = "Bureau"
             toucher("Enregistrer")
