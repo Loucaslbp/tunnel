@@ -461,7 +461,13 @@ ok(vus[0] == 0 and min(vus[1:]) > 0, f"le dossier ne bouge que si le réseau cha
 os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={SESSION}/bus-essai"
 sh(f"dbus-daemon --session --fork --address=unix:path={SESSION}/bus-essai")
 sh("gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1", "motdepasse")
-T.Trousseau.ranger("box", "Freebox", box)
+for _ in range(10):  # il rend la main avant d'être prêt
+    time.sleep(1)
+    try:
+        T.Trousseau.ranger("box", "Freebox", box)
+        break
+    except T.Erreur as e:
+        print(f"  pas encore de trousseau : {e}", flush=True)
 
 
 def noter(**lieux):
