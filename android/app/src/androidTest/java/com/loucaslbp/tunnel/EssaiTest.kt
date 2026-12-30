@@ -9,6 +9,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -134,6 +135,44 @@ class EssaiTest {
         assertEquals("Baiduri", pays.meilleur(Tri.CONSEIL, pings, setOf("Baiduri", "Autre")).nom)
         assertEquals("6,4\u00A0Gbit/\u2060s", ecrireDebit(londres.libre))
         assertEquals(londres, Serveur.lire(londres.json()))
+    }
+
+    /** Même cas que test_compte, dans linux/tests/test_tunnel.py. */
+    @Test
+    fun lectureDuCompte() {
+        val infos = JSONObject(
+            """{"result": "ok", "user": {"expiration_days": "1089"}, "sessions": [{
+                "device_name": "nas", "server_name": "Kaveh", "server_location": "Zurich",
+                "server_country_code": "CH", "vpn_ip": "10.1.2.3", "connected_since_unix": 1000,
+                "speed_read": 1000000, "speed_write": "125000"}]}"""
+        )
+        val appareils = JSONObject(
+            """{"devices": [
+                {"name": "nas", "vpn_last_to_date": "1970-01-01 00:00:05"}, {"name": "neuf"},
+                {"name": "pcp", "vpn_last_to_date": "1970-01-01 01:00:00"},
+                {"name": "pixel", "vpn_last_to_unix": 8000, "vpn_last_to_date": "n'importe quoi"}]}"""
+        )
+        val c = CompteAirVpn.resumer(infos, appareils, 10_000)
+        assertEquals("1 connexion sur 5. Abonnement : encore 1089 jours.", c.resume)
+        assertEquals(
+            listOf(
+                Triple("nas", "Kaveh", 9000L), Triple("pixel", null, 2000L), Triple("pcp", null, 6400L),
+                Triple("neuf", null, null)
+            ), c.appareils.map { Triple(it.nom, it.serveur, it.age) }
+        )
+        assertEquals(1.0 to 8.0, c.appareils[0].run { recoit to envoie })
+        assertEquals(
+            listOf(
+                "Suisse, Zurich (Kaveh)\nDepuis 2 h, ↓ 1,0  ↑ 8,0 Mbit/s", "Vu il y a 33 min", "Vu il y a 1 h",
+                "Jamais connecté"
+            ), c.appareils.map { it.detail }
+        )
+        val sansDate = JSONObject("""{"user": {"expiration_days": null}}""")
+        assertEquals(Compte(null, emptyList()), CompteAirVpn.resumer(sansDate, JSONObject(), 0))
+        assertEquals(
+            listOf("moins d'une minute", "1 min", "1 jour", "2 jours"),
+            listOf(5L, 60L, 86_400L, 200_000L).map(::ecrireDuree)
+        )
     }
 
     /**

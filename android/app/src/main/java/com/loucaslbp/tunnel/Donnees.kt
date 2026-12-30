@@ -94,6 +94,10 @@ object Configs {
         return config
     }
 
+    /** Notre adresse IPv4 dans le tunnel. */
+    fun adresse(config: Config) =
+        config.`interface`.addresses.map { it.address }.filterIsInstance<Inet4Address>().firstOrNull()?.hostAddress
+
     /** La même config, vers un autre serveur : les clés d'AirVPN marchent sur tous. */
     fun pour(base: Config, ip: String, reseauLocal: Boolean): Config {
         val i = base.`interface`
@@ -158,7 +162,7 @@ object Partage {
     }
 }
 
-/** Réglages de l'app. Seule la config est secrète, et elle passe par le Coffre. */
+/** Réglages de l'app. La config et la clé API sont secrètes : elles passent par le Coffre. */
 class Reglages(context: Context) {
     private val p = context.applicationContext.getSharedPreferences("tunnel", Context.MODE_PRIVATE)
 
@@ -167,6 +171,13 @@ class Reglages(context: Context) {
             ?.let { runCatching { Configs.lire(it) }.getOrNull() }
         set(v) = p.edit(commit = true) {
             if (v == null) remove("conf") else putString("conf", Coffre.chiffrer(v.toWgQuickString()))
+        }
+
+    /** Clé API du compte AirVPN, pour voir qui l'utilise. */
+    var cleApi: String?
+        get() = p.getString("cleApi", null)?.let(Coffre::dechiffrer)
+        set(v) = p.edit(commit = true) {
+            if (v == null) remove("cleApi") else putString("cleApi", Coffre.chiffrer(v))
         }
 
     var favoris: Set<String>

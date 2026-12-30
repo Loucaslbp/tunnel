@@ -49,20 +49,23 @@ private val NOMS = mapOf(
     "tw" to "Taïwan", "ua" to "Ukraine", "us" to "États-Unis"
 )
 
+fun nomPays(code: String): String? = NOMS[code]
+
 /** Minuscules sans accents, pour trier et chercher. */
 fun simple(texte: String) =
     Normalizer.normalize(texte.lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
 
 fun drapeau(code: String) = code.map { Character.toString(0x1F1E6 + (it - 'a')) }.joinToString("")
 
-/** Télécharge vers [sortie], sans jamais dépasser [maxi] octets. */
-fun telecharger(url: String, maxi: Long, sortie: OutputStream, delai: Int = 15_000) {
+/** Télécharge vers [sortie], sans jamais dépasser [maxi] octets. La [cle] API part dans un en-tête, pas dans [url]. */
+fun telecharger(url: String, maxi: Long, sortie: OutputStream, delai: Int = 15_000, cle: String? = null) {
     val c = URL(url).openConnection() as HttpURLConnection
     c.connectTimeout = delai
     c.readTimeout = delai
     c.setRequestProperty("User-Agent", "Tunnel")
+    cle?.let { c.setRequestProperty("API-KEY", it) }
     try {
-        if (c.responseCode != 200) throw IOException("réponse ${c.responseCode}")
+        if (c.responseCode != 200) throw ReponseHttp(c.responseCode)
         var total = 0L
         val tampon = ByteArray(64 * 1024)
         c.inputStream.use { entree ->
@@ -79,8 +82,10 @@ fun telecharger(url: String, maxi: Long, sortie: OutputStream, delai: Int = 15_0
     }
 }
 
-fun telechargerTexte(url: String, maxi: Long, delai: Int = 15_000) =
-    ByteArrayOutputStream().also { telecharger(url, maxi, it, delai) }.toString("UTF-8")
+class ReponseHttp(val code: Int) : IOException("réponse $code")
+
+fun telechargerTexte(url: String, maxi: Long, delai: Int = 15_000, cle: String? = null) =
+    ByteArrayOutputStream().also { telecharger(url, maxi, it, delai, cle) }.toString("UTF-8")
 
 object AirVpn {
     private const val API = BuildConfig.AIRVPN
