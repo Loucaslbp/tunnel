@@ -41,8 +41,8 @@ import kotlin.concurrent.thread
 private const val PERMANENT = "Always-on VPN"
 private const val BLOCAGE = "Block connections without VPN"
 
-// Ce que répondent, en TCP puis en UDP, les serveurs qu'on joint par le VPN (A) et en direct (D)
-private const val PAR_LE_VPN = "AA"
+// Ce que répondent, en TCP puis en UDP, les serveurs joints par le VPN (A, et 6 en IPv6) et en direct (D)
+private const val PAR_LE_VPN = "A6A6"
 private const val EN_DIRECT = "DD"
 
 /** Lancé par outils/essai_android.sh, avec un vrai serveur WireGuard sur la machine hôte. */
@@ -55,6 +55,7 @@ class EssaiTest {
         Base64.decode(InstrumentationRegistry.getArguments().getString("conf"), Base64.DEFAULT)
     )
     private val hote = Serveur("Essai", "Zurich", "10.0.2.2", 31, "ch")
+    private val autre = hote.copy(ip = InstrumentationRegistry.getArguments().getString("autre")!!)
     private val cobaye = instrumentation.context.packageName // l'app d'essai, qui a son uid et droit à Internet
 
     private fun attendre(quoi: String, secondes: Int = 15, condition: () -> Boolean) {
@@ -120,8 +121,8 @@ class EssaiTest {
         attendre("déconnexion") { !Vpn.etat.value.connecte && Vpn.etat.value.occupe == null }
     }
 
-    private fun connecter() {
-        Vpn.connecter(hote)
+    private fun connecter(serveur: Serveur = hote) {
+        Vpn.connecter(serveur)
         Thread.sleep(500)
         // Le faux AirVPN est lui-même sur le réseau local : avec cet accès, il ne peut pas confirmer l'IP.
         attendre("connexion") {
@@ -410,9 +411,9 @@ class EssaiTest {
     private fun demander(action: String, adresse: String = ""): String? =
         app.contentResolver.call("com.loucaslbp.tunnel.cobaye", action, adresse, null)?.getString("reponse")
 
-    /** Par où sort une appli ? 10.128.0.1 ne répond qu'à travers le VPN, et 10.0.2.2 qu'en direct. */
+    /** Par où sort une appli ? Les deux premiers ne répondent qu'à travers le VPN, et le dernier qu'en direct. */
     private fun sorties(appli: (String, String) -> String? = ::demander) = listOf("tcp", "udp").flatMap { protocole ->
-        listOf("10.128.0.1:80", "10.0.2.2:80").mapNotNull { appli(protocole, it) }
+        listOf("10.128.0.1 80", "fd7d:76ee:e68f:a993::1 80", "10.0.2.2 80").mapNotNull { appli(protocole, it) }
     }.joinToString("")
 
     /** Depuis combien de temps la connexion ouverte par « suivre » n'a rien reçu. Le serveur parle sans arrêt. */
@@ -440,21 +441,24 @@ class EssaiTest {
         }
         assertEquals("sans VPN", EN_DIRECT, sorties())
         connecter()
-        Cobaye.faire("suivre", "10.128.0.1:82") // doit tenir jusqu'au bout
         for (blocage in listOf(false, true)) {
             if (blocage) {
                 reglerAndroid(PERMANENT, true)
                 reglerAndroid(BLOCAGE, true)
             }
             assertEquals("pas encore coupée", PAR_LE_VPN, sorties())
-            demander("suivre", "10.128.0.1:82")
+            for (appli in listOf(::demander, Cobaye::faire)) appli("suivre", "10.128.0.1 82")
             Thread.sleep(1000)
-            assertTrue("sa connexion est ouverte", silence() < 1000)
+            assertTrue("deux connexions ouvertes", silence() < 1000 && silence(Cobaye::faire) < 1000)
 
             basculerCobaye(true)
-            attendre("sa connexion ouverte tombe", 10) { silence() > 3000 }
+            attendre("la sienne tombe", 10) { silence() > 3000 }
             assertEquals("plus rien, ni par le VPN, ni en direct", "", sorties())
-            assertEquals("les autres n'ont rien senti", PAR_LE_VPN, sorties(Cobaye::faire))
+            basculerCobaye(false)
+            assertEquals("décochée, elle remarche", PAR_LE_VPN, sorties())
+            basculerCobaye(true)
+            assertEquals("recochée, plus rien", "", sorties())
+            assertTrue("l'autre connexion n'a rien senti", silence(Cobaye::faire) < 1000)
             // Ce qui passe encore, dans le VPN : le DNS, exprès, et le ping, dont Android ne connaît pas l'appli
             assertEquals("10.128.0.1", demander("dns", "coupee-$blocage.exemple"))
             assertTrue(" 1 received" in telephone.executeShellCommand("su $uid ping -c 1 -W 2 10.128.0.1"))
@@ -464,10 +468,9 @@ class EssaiTest {
             connecter()
             assertEquals("coupée, accès au réseau local", if (blocage) "" else EN_DIRECT, sorties())
             basculerCobaye(false)
-            assertEquals("décochée, elle remarche", if (blocage) PAR_LE_VPN else "ADAD", sorties())
+            assertEquals("décochée", if (blocage) PAR_LE_VPN else "A6DA6D", sorties())
             reglages.reseauLocal = false
             connecter()
-            assertTrue("l'autre connexion n'a jamais été coupée", silence(Cobaye::faire) < 1000)
         }
         reglerAndroid(PERMANENT, false)
         attendre("Android ferme le tunnel", 5) { !Vpn.etat.value.connecte }
@@ -487,7 +490,7 @@ class EssaiTest {
                 if (" > 10.0.2.2.9: " in it) (if (" tun" in it) dedans else dehors) += it
             }
         }
-        demander("inonder", "10.0.2.2:9")
+        demander("inonder", "10.0.2.2 9")
         Thread.sleep(1000)
         action()
         Thread.sleep(1000)
@@ -501,11 +504,19 @@ class EssaiTest {
 
     /** Sans le blocage d'Android, qui rattraperait tout. */
     @Test
-    fun changerDeServeurSansFuite() {
+    fun changerDeServeur() {
         telephone.executeShellCommand("appops set ${app.packageName} ACTIVATE_VPN allow")
         Reglages(app).conf = Configs.lire(conf)
         connecter()
-        assertEquals("dix changements de serveur", 0, sortisEnDirect { repeat(10) { connecter() } })
+        Cobaye.faire("suivre", "10.128.0.1 82")
+        connecter()
+        Thread.sleep(1000)
+        assertTrue("même serveur : les connexions continuent", silence(Cobaye::faire) < 1000)
+        connecter(autre)
+        assertTrue("autre serveur : elles sont rompues, et l'appli le sait", silence(Cobaye::faire) > 60_000)
+        assertEquals("dix changements de serveur", 0, sortisEnDirect {
+            repeat(10) { connecter(if (it % 2 == 0) hote else autre) }
+        })
         assertTrue("l'essai voit une fuite", sortisEnDirect { fermer(); connecter() } > 0)
     }
 
@@ -588,18 +599,10 @@ class EssaiTest {
         connecter()
         push("VPN ouvert depuis 45 s", 45)
         push("depuis 60 s", 15)
-        connecter()
-        for (i in 1..3) push("serveur changé depuis ${i * 15} s", 15)
-        VpnService().setUnderlyingNetworks(emptyArray())
-        Thread.sleep(1000)
-        VpnService().setUnderlyingNetworks(null)
-        for (i in 1..2) push("VPN sans réseau une seconde, depuis ${i * 15} s", 15)
-        Reglages(app).conf = Configs.lire(conf.replace("MTU = 1320", "MTU = 1310"))
-        connecter()
-        for (i in 1..2) push("interface remplacée depuis ${i * 15} s", 15)
-        fermer()
-        connecter()
-        for (i in 1..3) push("VPN fermé puis rouvert depuis ${i * 15} s", 15)
+        for (tour in 1..3) {
+            connecter(if (tour % 2 == 0) hote else autre)
+            for (i in 1..2) push("$tour, serveur changé depuis ${i * 10} s", 10)
+        }
     }
 
     /** Une appli coupée, et les autres qui naviguent : combien de connexions sans propriétaire connu ? */

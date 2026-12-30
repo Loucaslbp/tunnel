@@ -32,7 +32,7 @@ public class Cobaye extends ContentProvider {
     /** Aussi appelée par les essais eux-mêmes, qui tournent dans Tunnel. */
     static String faire(String action, String adresse) {
         try {
-            String[] cible = adresse.split(":");
+            String[] cible = adresse.split(" ");
             InetAddress hote = InetAddress.getByName(cible[0]);
             if (action.equals("dns")) return hote.getHostAddress();
             if (action.equals("silence")) return String.valueOf(SystemClock.elapsedRealtime() - dernier);
@@ -65,6 +65,7 @@ public class Cobaye extends ContentProvider {
                             while (suivie.getInputStream().read() >= 0) dernier = SystemClock.elapsedRealtime();
                         } catch (IOException ignoree) {
                         }
+                        dernier = 0; // finie, et l'appli le sait
                     }).start();
                     return "";
                 case "inonder": // jusqu'à « assez »

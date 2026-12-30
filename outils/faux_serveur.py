@@ -6,6 +6,7 @@ Usage : faux_serveur.py NOM [ADRESSE] [DÉBUT_DES_ADRESSES_CLIENTS]
 Par défaut, l'adresse des serveurs AirVPN et celle de leurs clients.
 """
 import contextlib
+import socket
 import socketserver
 import sys
 import threading
@@ -63,6 +64,8 @@ class Dns(socketserver.BaseRequestHandler):
 
 
 socketserver.ThreadingTCPServer.allow_reuse_address = True
+if ":" in ADRESSE:
+    socketserver.TCPServer.address_family = socket.AF_INET6  # vaut aussi pour UDP
 for serveur, port, service in ((socketserver.UDPServer, 53, Dns), (socketserver.UDPServer, 80, NomUdp),
                                (socketserver.ThreadingTCPServer, 81, Gros),
                                (socketserver.ThreadingTCPServer, 82, Bavard)):

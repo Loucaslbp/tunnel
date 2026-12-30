@@ -21,10 +21,13 @@ sudo ip link add wgessai type wireguard
 sudo wg set wgessai listen-port 1637 private-key /etc/wireguard/srv peer "$(wg pubkey <<<"$client")" \
     preshared-key /etc/wireguard/psk allowed-ips 10.150.1.2/32,fd7d:76ee:e68f:a993::2/128
 sudo ip addr add 10.128.0.1/10 dev wgessai
+sudo sysctl -qw net.ipv6.conf.wgessai.disable_ipv6=0
+sudo ip addr add fd7d:76ee:e68f:a993::1/64 dev wgessai
 sudo ip link set wgessai up mtu 1320
 # On sait par où sort une appli : 10.128.0.1 ne lui répond qu'à travers le VPN, par la lettre A, et 10.0.2.2
 # qu'en direct, par la lettre D. Seul le faux airvpn.org répond à la même adresse dans les deux cas.
 sudo python3 outils/faux_serveur.py A &
+sudo python3 outils/faux_serveur.py 6 fd7d:76ee:e68f:a993::1 fd7d:76ee:e68f:a993::2 &
 sudo python3 outils/faux_serveur.py D 127.0.0.1 127. &
 sudo ip addr add 10.0.2.2/32 dev wgessai
 sudo iptables -I INPUT -i wgessai -d 10.0.2.2 -p icmp -j DROP
@@ -88,7 +91,8 @@ adb install -r "$sorties/essai/app-essai.apk"
 adb install -r "$sorties/androidTest/essai/app-essai-androidTest.apk"
 # Le cobaye tourne en arrière-plan, où Android prive d'Internet les applis soumises à l'économie d'énergie
 adb shell cmd deviceidle whitelist +$app.test
-adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" \
+adresse=$(hostname -I | cut -d' ' -f1) # mène aussi au serveur d'essai, comme 10.0.2.2
+adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" -e autre "$adresse" \
     $app.test/androidx.test.runner.AndroidJUnitRunner | tee "$tmp/tests.log"
 for f in $(adb shell 'ls /sdcard/Download/tunnel-*.png' 2>/dev/null | tr -d '\r'); do
     adb pull "$f" sortie/ >/dev/null
@@ -141,7 +145,7 @@ adb uninstall $app >/dev/null
 adb install "$sorties/essai/app-essai.apk" >/dev/null
 adb shell appops set $app REQUEST_INSTALL_PACKAGES allow
 adb shell appops set $app ACTIVATE_VPN allow
-adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" -e redemarrage oui \
+adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" -e autre "$adresse" -e redemarrage oui \
     -e class $app.EssaiTest#avantRedemarrage $app.test/androidx.test.runner.AndroidJUnitRunner >"$tmp/avant.log"
 grep -q '^OK (1 test)' "$tmp/avant.log" || { cat "$tmp/avant.log"; exit 1; }
 uid() { adb shell pm list packages -U "$1" | sed -n "s/^package:$1 uid:\([0-9]*\).*/\1/p"; }
