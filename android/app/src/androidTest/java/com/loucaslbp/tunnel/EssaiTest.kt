@@ -363,6 +363,11 @@ class EssaiTest {
         telephone.findObject(By.text("Réglages")).click()
         assertTrue(telephone.wait(Until.hasObject(By.text("Accès au réseau local")), 5_000))
         photo("4-reglages")
+        toucher("Couper Internet à des applis")
+        voir("Connecte-toi d'abord")
+        photo("4e-applis")
+        toucher("Bon à savoir")
+        photo("4f-bon-a-savoir")
         reglages.majAuto = true
     }
 
