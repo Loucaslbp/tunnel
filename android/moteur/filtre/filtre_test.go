@@ -259,6 +259,38 @@ func TestMemoireBornee(t *testing.T) {
 	}
 }
 
+// Une appli qui se fait refuser des milliers de fois ne doit pas faire oublier celles qui marchent.
+func TestMemoirePleine(t *testing.T) {
+	b := nouveauBanc(t, nil)
+	envoyer := func(port, distant uint16, drapeaux uint8, recu uint32) {
+		s := segment(port, distant, drapeaux)
+		binary.BigEndian.PutUint32(s[8:], recu)
+		b.attendre("connexion", v4(tcp, 0, s), true, 0)
+	}
+	ouvrir := func(combien int, distant uint16) {
+		for port := range uint16(combien) {
+			envoyer(port, distant, syn, 0)
+			envoyer(port, distant, ack, 70000)
+		}
+	}
+	retenue := func(port, distant uint16) bool {
+		s, _ := lire(v4(tcp, 0, segment(port, distant, syn)))
+		return b.filtre.ouvertes[s.connexion].recu == 70000
+	}
+	ouvrir(1, 5228) // les notifications, qui se taisent ensuite
+	for port := range uint16(5 * memoire) {
+		envoyer(port, 443, syn, 0)
+	}
+	ouvrir(memoire/2, 80)
+	if !retenue(0, 5228) || !retenue(0, 80) {
+		t.Error("une connexion qui marche est oubliée")
+	}
+	ouvrir(2*memoire, 81)
+	if n := len(b.filtre.ouvertes); n > memoire || retenue(0, 5228) || !retenue(2*memoire-1, 81) {
+		t.Errorf("%d connexions, et la plus ancienne devait partir", n)
+	}
+}
+
 func TestRompre(t *testing.T) {
 	b := nouveauBanc(t, map[uint16]int{1: coupee})
 	b.filtre.Couper([]int{coupee})
