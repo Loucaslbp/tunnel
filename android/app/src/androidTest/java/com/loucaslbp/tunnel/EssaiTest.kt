@@ -76,13 +76,23 @@ class EssaiTest {
         }
     }
 
+    private fun voir(texte: String) =
+        assertTrue("« $texte » s'affiche", telephone.wait(Until.hasObject(By.text(texte)), 30_000) == true)
+
+    private fun toucher(texte: String) {
+        voir(texte)
+        telephone.findObject(By.text(texte)).click()
+    }
+
+    private fun surLeDisque() = File(app.dataDir, "shared_prefs/tunnel.xml").readText()
+
     @Test
     fun clesChiffreesSurLeTelephone() {
         val coffre = Coffre.chiffrer("secret")
         assertEquals("secret", Coffre.dechiffrer(coffre))
         assertNull(Coffre.dechiffrer(coffre.dropLast(6) + "AAAAAA"))
         Reglages(app).conf = Configs.lire(conf)
-        val fichier = File(app.dataDir, "shared_prefs/tunnel.xml").readText()
+        val fichier = surLeDisque()
         val cle = Regex("PrivateKey = (\\S+)").find(conf)!!.groupValues[1]
         assertTrue("config" in fichier || "conf" in fichier)
         assertFalse("clé en clair sur le disque", cle in fichier)
@@ -294,8 +304,6 @@ class EssaiTest {
             "ca/Toronto" to 88, "us/Los Angeles" to 140, "jp/Tokyo" to 235
         )
         ouvrirApp()
-        fun voir(texte: String) =
-            assertTrue("« $texte » s'affiche", telephone.wait(Until.hasObject(By.text(texte)), 30_000) == true)
         voir("Recommandé pour toi")
         photo("2-pays")
         telephone.findObject(By.text("Pourquoi ?")).click()
@@ -328,6 +336,52 @@ class EssaiTest {
         telephone.findObject(By.text("Réglages")).click()
         assertTrue(telephone.wait(Until.hasObject(By.text("Accès au réseau local")), 5_000))
         photo("4-reglages")
+        reglages.majAuto = true
+    }
+
+    /** Le compte est celui d'outils/faux_airvpn.py. */
+    @Test
+    fun ecranCompte() {
+        val reglages = Reglages(app)
+        reglages.majAuto = false
+        reglages.conf = Configs.lire(conf)
+        reglages.favoris = setOf("ch")
+        reglages.cleApi = null
+        ouvrirApp()
+        voir("Suisse")
+        telephone.swipe(360, 1300, 360, 500, 150)
+        fun enHaut() = telephone.hasObject(By.text("Non protégé"))
+        assertFalse("la liste a défilé", enHaut())
+        toucher("Réglages")
+        toucher("Ton compte AirVPN")
+
+        fun essayer(cle: String) {
+            telephone.wait(Until.findObject(By.clazz("android.widget.EditText")), 10_000)!!.text = cle
+            toucher("Enregistrer")
+        }
+        essayer("mauvaise clé")
+        voir("AirVPN refuse cette clé. Vérifie qu'elle est bien activée.")
+        photo("4b-compte-refus")
+        assertNull("clé refusée, donc pas gardée", reglages.cleApi)
+        essayer("cle-d-essai")
+        voir("2 connexions sur 5. Abonnement : encore 1089 jours.")
+        voir("pcp (ce téléphone)")
+        photo("4c-compte")
+        assertEquals("cle-d-essai", reglages.cleApi)
+        assertFalse("clé API en clair sur le disque", "cle-d-essai" in surLeDisque())
+
+        telephone.findObject(By.desc("Déconnecter nas")).click()
+        voir("Déconnecter nas ?")
+        toucher("Déconnecter")
+        voir("1 connexion sur 5. Abonnement : encore 1089 jours.")
+        voir("Vu il y a moins d'une minute")
+        assertFalse(telephone.hasObject(By.desc("Déconnecter nas")))
+        photo("4d-compte-coupe")
+
+        telephone.pressBack()
+        voir("Réglages")
+        assertFalse("la liste a gardé sa position", enHaut())
+        reglages.cleApi = null
         reglages.majAuto = true
     }
 }

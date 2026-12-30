@@ -67,8 +67,9 @@ utilisateur, télécharge sa config, puis ajoute-la dans l'onglet **Perso**. Par
 réseau de la maison passe par là. Un réglage permet d'y faire passer tout le trafic.
 
 **Pour voir qui utilise ton compte**, crée une clé API sur
-[AirVPN](https://airvpn.org/apisettings/), active-la, puis colle-la en bas de l'onglet **Appareils**.
-Elle donne accès à ton compte : ne la partage avec personne.
+[AirVPN](https://airvpn.org/apisettings/), active-la, puis colle-la en bas de l'onglet **Appareils**
+du PC, ou dans **Réglages > Ton compte AirVPN** sur le téléphone. Elle donne accès à ton compte : ne
+la partage avec personne.
 
 **Avec Rethink sur Android**, qui bloque les applis : Android n'accepte qu'un VPN à la fois, donc
 Tunnel et Rethink ne peuvent pas tourner ensemble. Scanne plutôt le QR code du téléphone dans
@@ -109,9 +110,9 @@ passes bien par eux) et `github.com` (mises à jour). Pas de compte, pas de pist
 à nous. Une fois connecté, seul le ping passe à côté du VPN : trois petits paquets vides par ville,
 vers les serveurs d'AirVPN et personne d'autre.
 
-**Tes clés.** Sur Linux, elles sont dans le trousseau chiffré du système, comme ta clé API si tu en
-ajoutes une. Pendant la connexion, NetworkManager les garde en mémoire vive, jamais sur le disque. Sur Android, elles sont chiffrées
-par Android Keystore et exclues des sauvegardes Google.
+**Tes clés**, clé API comprise. Sur Linux, elles sont dans le trousseau chiffré du système. Pendant la
+connexion, NetworkManager garde celles du VPN en mémoire vive, jamais sur le disque. Sur Android,
+elles sont chiffrées par Android Keystore et exclues des sauvegardes Google.
 
 **Les fuites.** Tout le trafic passe dans le tunnel, DNS et IPv6 compris. Si le serveur tombe,
 rien ne sort en clair. Sur Linux, tout est bloqué pendant un changement de pays.
