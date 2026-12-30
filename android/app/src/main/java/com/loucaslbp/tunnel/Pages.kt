@@ -110,6 +110,7 @@ fun PageApplis(reglages: Reglages, etat: Etat, fermer: () -> Unit) {
     var systeme by rememberSaveable { mutableStateOf(false) }
     var explique by rememberSaveable { mutableStateOf(false) }
     val permanent = reglageAndroid(etat, Vpn::permanent)
+    val blocage = reglageAndroid(etat, Vpn::blocage)
     LaunchedEffect(Unit) { applis = withContext(Dispatchers.IO) { Applis.lister(contexte) } }
 
     fun basculer(uid: Int, couper: Boolean) {
@@ -126,7 +127,9 @@ fun PageApplis(reglages: Reglages, etat: Etat, fermer: () -> Unit) {
     }
     Page("Couper Internet", fermer) {
         item("etat") {
-            CarteApplis(etat, permanent, { ouvrir(contexte, Intent(Settings.ACTION_VPN_SETTINGS)) }) { explique = true }
+            CarteApplis(etat, permanent, blocage, { ouvrir(contexte, Intent(Settings.ACTION_VPN_SETTINGS)) }) {
+                explique = true
+            }
         }
         item("recherche") {
             OutlinedTextField(
@@ -177,21 +180,25 @@ private const val LIMITES =
 
 /** Ce qu'il faut pour que les applis soient coupées, et le restent. */
 @Composable
-private fun CarteApplis(etat: Etat, permanent: Boolean, regler: () -> Unit, expliquer: () -> Unit) {
+private fun CarteApplis(
+    etat: Etat, permanent: Boolean, blocage: Boolean, regler: () -> Unit, expliquer: () -> Unit
+) {
+    val choisis = "Choisis les applis à couper"
     val (titre, texte) = when {
         etat.occupe != null -> "Un instant…" to etat.occupe
         !etat.connecte -> "Connecte-toi d'abord" to "Les applis ne sont coupées que si Tunnel est connecté."
-        permanent -> "Choisis les applis à couper" to "C'est immédiat."
-        else -> "Choisis les applis à couper" to
-            "C'est immédiat, et ça tient tant que Tunnel est connecté. Pour qu'il le soit toujours, touche la " +
-            "roue à côté de Tunnel, puis active « VPN permanent »."
+        blocage -> choisis to "C'est immédiat. « Bloquer les connexions sans VPN » n'est pas nécessaire. Tu peux " +
+            "le désactiver pour joindre les appareils de la maison."
+        permanent -> choisis to "C'est immédiat."
+        else -> choisis to "C'est immédiat, et ça tient tant que Tunnel est connecté. Pour qu'il le soit " +
+            "toujours, touche la roue à côté de Tunnel, puis active « VPN permanent »."
     }
     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
             Text(titre, style = MaterialTheme.typography.titleMedium)
             Text(texte, style = MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (etat.connecte && !permanent) Button(onClick = regler) { Text("Réglages VPN") }
+                if (etat.connecte && (blocage || !permanent)) Button(onClick = regler) { Text("Réglages VPN") }
                 TextButton(onClick = expliquer) { Text("Bon à savoir") }
             }
         }

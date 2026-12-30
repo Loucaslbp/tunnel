@@ -557,7 +557,7 @@ private fun FeuilleReglages(
             )
             ligne(
                 "Accès au réseau local",
-                if (blocage) "Sans effet : Android bloque tout ce qui ne passe pas par le VPN"
+                if (blocage) "Sans effet tant que « Bloquer les connexions sans VPN » est activé dans Android"
                 else "Pour joindre ton NAS ou ta domotique à la maison, hors du VPN",
                 { Switch(local, ::changeLocal, Modifier.semantics { contentDescription = "Accès au réseau local" }) }
             ) { changeLocal(!local) }
