@@ -507,13 +507,15 @@ class EssaiTest {
     fun changerDeServeur() {
         telephone.executeShellCommand("appops set ${app.packageName} ACTIVATE_VPN allow")
         Reglages(app).conf = Configs.lire(conf)
-        connecter()
-        Cobaye.faire("suivre", "10.128.0.1 82")
-        connecter()
-        Thread.sleep(1000)
-        assertTrue("même serveur : les connexions continuent", silence(Cobaye::faire) < 1000)
-        connecter(autre)
-        assertTrue("autre serveur : elles sont rompues, et l'appli le sait", silence(Cobaye::faire) > 60_000)
+        for (ip in listOf("10.128.0.1", "fd7d:76ee:e68f:a993::1")) {
+            connecter()
+            Cobaye.faire("suivre", "$ip 82")
+            connecter()
+            Thread.sleep(1000)
+            assertTrue("même serveur : les connexions continuent", silence(Cobaye::faire) < 1000)
+            connecter(autre)
+            assertTrue("autre serveur : elles sont rompues, et l'appli le sait", silence(Cobaye::faire) > 60_000)
+        }
         assertEquals("dix changements de serveur", 0, sortisEnDirect {
             repeat(10) { connecter(if (it % 2 == 0) hote else autre) }
         })

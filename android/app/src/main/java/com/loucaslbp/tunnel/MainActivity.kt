@@ -565,9 +565,10 @@ private fun FeuilleReglages(
                 "Démarrer avec le téléphone",
                 when {
                     blocage -> "Activé dans Android, et Internet est coupé sans VPN"
-                    permanent -> "Activé dans Android. Le blocage, dans le même écran, coupe Internet sans VPN."
+                    permanent -> "Activé dans Android. Le blocage, dans le même écran, coupe Internet sans VPN, " +
+                        "mais aussi l'accès direct à ta maison."
                     else -> "Dans Android, touche la roue à côté de Tunnel, puis active « VPN permanent ». " +
-                        "Le blocage, juste dessous, coupe Internet sans VPN."
+                        "Le blocage, juste dessous, coupe Internet sans VPN, mais aussi l'accès direct à ta maison."
                 }
             ) { ouvrir(contexte, Intent(Settings.ACTION_VPN_SETTINGS)) }
             ligne(
