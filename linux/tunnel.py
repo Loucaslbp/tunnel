@@ -1248,9 +1248,12 @@ class Fenetre(Adw.ApplicationWindow):
         maj.append("Mises à jour automatiques", "win.maj-auto")
         menu.append_section(None, maj)
         fin = Gio.Menu()
+        fin.append("Comprendre chaque option", "win.guide")
         fin.append("À propos de Tunnel", "win.a-propos")
         menu.append_section(None, fin)
         for nom, action in (("actualiser", lambda: self.actualiser(forcer=True)),
+                            ("guide", lambda: Gtk.UriLauncher(uri=f"{SITE}/blob/main/GUIDE.md")
+                             .launch(self, None, None)),
                             ("a-propos", self.a_propos),
                             ("maj", lambda: self.chercher_maj(demande=True))):
             a = Gio.SimpleAction.new(nom, None)

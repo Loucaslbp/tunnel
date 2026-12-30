@@ -3,6 +3,7 @@ package com.loucaslbp.tunnel
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.IpPrefix
 import android.net.LinkProperties
 import android.net.RouteInfo
@@ -102,7 +103,13 @@ class EssaiTest {
             Intent(app, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         )
-        voir("Réglages")
+        trouver(By.desc("Réglages"))
+    }
+
+    /** Ouvre le panneau des réglages, et touche une ligne. */
+    private fun choisir(reglage: String) {
+        trouver(By.desc("Réglages")).click()
+        toucher(reglage)
     }
 
     private fun trouver(quoi: BySelector): UiObject2 {
@@ -501,21 +508,37 @@ class EssaiTest {
         etat.value = Etat(connecte = true, serveur = hote.copy(nom = "Xuange"), ip = "203.0.113.42", verifie = true)
         photo("3-protege")
         etat.value = avant
-        telephone.findObject(By.text("Réglages")).click()
-        assertTrue(telephone.wait(Until.hasObject(By.text("Ma maison")), 5_000))
-        photo("4-reglages")
-        toucher("Ma maison")
+        panneauDesReglages()
+        choisir("Ma maison")
         toucher("Chez moi")
         voir("Tunnel n'est pas connecté")
         photo("4g-acces-deconnecte")
         telephone.pressBack()
-        toucher("Réglages")
-        toucher("Couper Internet à des applis")
+        choisir("Couper Internet à des applis")
         voir("Connecte-toi d'abord")
         photo("4e-applis")
         toucher("Bon à savoir")
         photo("4f-bon-a-savoir")
         reglages.majAuto = true
+    }
+
+    /** La croix le referme, le bouton retour aussi, et le guide s'ouvre dans le navigateur. */
+    private fun panneauDesReglages() {
+        val titre = By.text("Réglages de l'app")
+        for (croix in listOf(true, false)) {
+            trouver(By.desc("Réglages")).click()
+            trouver(titre)
+            photo("4-reglages")
+            if (croix) trouver(By.desc("Fermer les réglages")).click() else telephone.pressBack()
+            assertTrue(if (croix) "la croix" else "le bouton retour", telephone.wait(Until.gone(titre), 5_000))
+        }
+        val page = IntentFilter(Intent.ACTION_VIEW).apply { addDataScheme("https") }
+        val navigateur = instrumentation.addMonitor(page, null, true)
+        choisir("Comprendre chaque option")
+        attendre("guide ouvert", 5) { navigateur.hits > 0 }
+        instrumentation.removeMonitor(navigateur)
+        telephone.pressBack()
+        assertTrue(telephone.wait(Until.gone(titre), 5_000))
     }
 
     /** Dans les vrais réglages d'Android, comme la personne : la roue à côté de Tunnel, puis l'interrupteur. */
@@ -565,8 +588,7 @@ class EssaiTest {
         /** Dans la page de l'app, tunnel ouvert. */
         fun basculerCobaye(coupe: Boolean) {
             ouvrirApp()
-            toucher("Réglages")
-            toucher("Couper Internet à des applis")
+            choisir("Couper Internet à des applis")
             trouver(By.clazz("android.widget.EditText")).text = "cobaye"
             toucher("Cobaye")
             if (coupe) voir("Internet coupé") else telephone.wait(Until.gone(By.text("Internet coupé")), 5_000)
@@ -693,8 +715,7 @@ class EssaiTest {
         try {
             connecter()
             ouvrirApp()
-            toucher("Réglages")
-            toucher("Ma maison")
+            choisir("Ma maison")
             voir("Maison : par ta box")
             voir("Réseau inconnu.", contient = true)
             photo("9a-inconnu")
@@ -906,8 +927,7 @@ class EssaiTest {
             telephone.swipe(360, 1300, 360, 500, 150)
             !enHaut()
         }
-        toucher("Réglages")
-        toucher("Ton compte AirVPN")
+        choisir("Ton compte AirVPN")
 
         val refus = "AirVPN refuse cette clé. Vérifie qu'elle est bien activée."
         fun essayer(cle: String) {
@@ -935,7 +955,7 @@ class EssaiTest {
         photo("4d-compte-coupe")
 
         telephone.pressBack()
-        voir("Réglages")
+        trouver(By.desc("Réglages"))
         assertFalse("la liste a gardé sa position", enHaut())
         reglages.cleApi = null
         reglages.majAuto = true
