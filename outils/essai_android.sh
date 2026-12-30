@@ -90,7 +90,7 @@ for f in $(adb shell 'ls /sdcard/Download/tunnel-*.png' 2>/dev/null | tr -d '\r'
     adb pull "$f" sortie/ >/dev/null
 done
 if ! grep -q '^OK (' "$tmp/tests.log"; then
-    adb logcat -d | grep -E "AndroidRuntime|WireGuard|$app" | tail -60
+    adb logcat -d | grep -E "AndroidRuntime|WireGuard|$app" | grep -vE "Routine|UAPI" | tail -90
     exit 1
 fi
 
