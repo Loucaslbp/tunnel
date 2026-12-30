@@ -1,8 +1,12 @@
 package com.loucaslbp.tunnel
 
 import android.content.Intent
+import android.net.IpPrefix
+import android.net.LinkProperties
+import android.net.RouteInfo
 import android.net.VpnService
 import android.os.Bundle
+import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
@@ -32,6 +36,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -44,6 +49,8 @@ private const val BLOCAGE = "Block connections without VPN"
 // Ce que répondent, en TCP puis en UDP, les serveurs joints par le VPN (A, et 6 en IPv6) et en direct (D)
 private const val PAR_LE_VPN = "A6A6"
 private const val EN_DIRECT = "DD"
+
+private const val BOX = "fe80::224:d4ff:fe12:3456" // l'adresse IPv6 locale d'une box
 
 /** Lancé par outils/essai_android.sh, avec un vrai serveur WireGuard sur la machine hôte. */
 @RunWith(AndroidJUnit4::class)
@@ -61,7 +68,7 @@ class EssaiTest {
     private fun attendre(quoi: String, secondes: Int = 15, condition: () -> Boolean) {
         val fin = SystemClock.elapsedRealtime() + secondes * 1000
         while (!condition()) {
-            if (SystemClock.elapsedRealtime() > fin) fail("$quoi : trop long. ${Vpn.etat.value}")
+            if (SystemClock.elapsedRealtime() > fin) fail("$quoi : trop long. ${Vpn.etat.value}, ${Vpn.lieu.value}")
             Thread.sleep(100)
         }
     }
@@ -101,8 +108,8 @@ class EssaiTest {
             .map { it.groupValues[2] }.distinct().joinToString())
     }
 
-    private fun voir(texte: String) {
-        trouver(By.text(texte))
+    private fun voir(texte: String, contient: Boolean = false) {
+        trouver(if (contient) By.textContains(texte) else By.text(texte))
     }
 
     private fun toucher(texte: String) = trouver(By.text(texte)).click()
@@ -110,7 +117,7 @@ class EssaiTest {
     /** Un essai raté ne laisse rien au suivant : ni tunnel ouvert, ni réglage d'Android. */
     @Before
     fun preparer() {
-        Reglages(app).run { coupees = emptySet(); reseauLocal = false }
+        Reglages(app).run { coupees = emptySet(); acces = Acces.JAMAIS; maisons = emptyMap() }
         if (app.packageName in telephone.executeShellCommand("settings get secure always_on_vpn_app"))
             reglerAndroid(PERMANENT, false)
         fermer()
@@ -126,7 +133,7 @@ class EssaiTest {
         Thread.sleep(500)
         // Le faux AirVPN est lui-même sur le réseau local : avec cet accès, il ne peut pas confirmer l'IP.
         attendre("connexion") {
-            Vpn.etat.value.run { connecte && occupe == null && (ip != null || Reglages(app).reseauLocal) }
+            Vpn.etat.value.run { connecte && occupe == null && (ip != null || local) }
         }
     }
 
@@ -193,6 +200,69 @@ class EssaiTest {
         assertEquals(londres, Serveur.lire(londres.json()))
     }
 
+    /** Ce qu'Android dit d'un réseau. Il ne laisse pas une app fabriquer une route : on lui en fait lire une. */
+    private fun liaison(passerelles: List<String>, dns: List<String>, vararg autresRoutes: Pair<String, String>) =
+        LinkProperties().apply {
+            interfaceName = "wlan0"
+            val parDefaut = passerelles.map { (if (':' in it) "::/0" else "0.0.0.0/0") to it }
+            for ((destination, passerelle) in autresRoutes.toList() + parDefaut) {
+                val lue = Parcel.obtain()
+                val (adresse, longueur) = destination.split("/")
+                lue.writeParcelable(IpPrefix(InetAddress.getByName(adresse), longueur.toInt()), 0)
+                lue.writeByteArray(InetAddress.getByName(passerelle).address)
+                lue.writeString("wlan0")
+                lue.writeInt(RouteInfo.RTN_UNICAST)
+                lue.writeInt(0)
+                lue.setDataPosition(0)
+                addRoute(RouteInfo.CREATOR.createFromParcel(lue))
+                lue.recycle()
+            }
+            setDnsServers(dns.map(InetAddress::getByName))
+            dhcpServerAddress = passerelles.firstOrNull { ':' !in it }?.let(InetAddress::getByName) as Inet4Address?
+        }
+
+    @Test
+    fun reconnaitreLaBox() {
+        val ipv4 = listOf("192.168.1.254")
+        val direct = arrayOf("192.168.1.0/24" to "0.0.0.0", "fe80::/64" to "::")
+        // Une Freebox. L'IPv4 arrive d'abord : on ne sait pas encore, donc on n'ouvre pas.
+        val avant = Lieu.lire(liaison(ipv4, ipv4, *direct))
+        assertEquals(Lieu(null, "192.168.1.254 192.168.1.254 192.168.1.254"), avant)
+        assertNull(avant.cle)
+        val freebox = Lieu.lire(liaison(ipv4 + "fe80::224:d4ff:fe12:3456", ipv4 + "fd0f:ee:b0::1", *direct))
+        assertEquals("fe80::224:d4ff:fe12:3456", freebox.cle)
+        assertFalse(Lieu.incertain(freebox.cle!!))
+        // Celle du voisin a les mêmes adresses IPv4, mais pas la même IPv6.
+        val voisin = Lieu.lire(liaison(ipv4 + "fe80::8e97:eaff:fe65:4321", ipv4, *direct))
+        assertEquals(freebox.adresses, voisin.adresses)
+        assertFalse(freebox.cle == voisin.cle)
+        // Une box sans IPv6 : ses adresses, une fois sûr que rien d'autre n'arrive.
+        val sansIpv6 = Lieu.lire(liaison(listOf("192.168.1.1"), listOf("192.168.1.1", "80.10.246.2")))
+        assertNull(sansIpv6.cle)
+        assertEquals("192.168.1.1 192.168.1.1 192.168.1.1 80.10.246.2", sansIpv6.copy(pose = true).cle)
+        assertTrue(Lieu.incertain(sansIpv6.copy(pose = true).cle!!))
+        // fe80::1 est l'adresse de beaucoup de box, et fe80::2 celle de tous les émulateurs.
+        for (commune in listOf("fe80::1", "fe80::2")) assertNull(Lieu.lire(liaison(ipv4 + commune, ipv4)).box)
+        // Un appareil Thread de la maison annonce une route, sans être la box.
+        assertNull(Lieu.lire(liaison(ipv4, ipv4, "fd12:3456::/64" to "fe80::aabb:ccff:fedd:eeff")).box)
+        assertEquals("rien à reconnaître", Lieu(), Lieu.lire(LinkProperties()))
+    }
+
+    /** Le réglage d'avant était oui ou non. */
+    @Test
+    fun ancienReglageRepris() {
+        val disque = app.getSharedPreferences("tunnel", 0)
+        for ((ancien, attendu) in listOf(true to Acces.PARTOUT, false to Acces.JAMAIS)) {
+            disque.edit().remove("acces").putBoolean("reseauLocal", ancien).commit()
+            assertEquals(attendu, Reglages(app).acces)
+        }
+        disque.edit().remove("reseauLocal").commit()
+        assertEquals(Acces.JAMAIS, Reglages(app).acces)
+        val maisons = mapOf("fe80::224:d4ff:fe12:3456" to "Chez l'été", "192.168.1.1 192.168.1.1" to "Bureau")
+        Reglages(app).maisons = maisons
+        assertEquals(maisons.toList(), Reglages(app).maisons.toList())
+    }
+
     /** Même cas que test_compte, dans linux/tests/test_tunnel.py. */
     @Test
     fun lectureDuCompte() {
@@ -241,7 +311,7 @@ class EssaiTest {
         fun reveiller() = app.startService(Intent("android.net.VpnService").setPackage(app.packageName))
         val reglages = Reglages(app)
         reglages.conf = Configs.lire(conf)
-        reglages.reseauLocal = false
+        reglages.acces = Acces.JAMAIS
         reglages.serveur = hote
         reglages.meilleurAuDemarrage = true
         reglages.allumage = -1
@@ -270,7 +340,7 @@ class EssaiTest {
         telephone.executeShellCommand("appops set ${app.packageName} ACTIVATE_VPN allow")
         val reglages = Reglages(app)
         reglages.conf = Configs.lire(conf)
-        reglages.reseauLocal = false
+        reglages.acces = Acces.JAMAIS
         val (pays, _) = runBlocking { AirVpn.pays(app) }
         reglages.pings = pays.flatMap { it.serveurs }.associate { it.lieu to 60 } +
             mapOf("be/Brussels" to 14, "gb/London" to 19)
@@ -296,7 +366,7 @@ class EssaiTest {
         telephone.executeShellCommand("appops set ${app.packageName} ACTIVATE_VPN allow")
         val reglages = Reglages(app)
         reglages.conf = Configs.lire(conf)
-        reglages.reseauLocal = false
+        reglages.acces = Acces.JAMAIS
         assertNull("sans VPN, le serveur privé est injoignable", joindre("10.128.0.1", 80))
         assertEquals("ouvert", joindre("10.0.2.2", 8137))
         assertTrue("sans VPN, un ping passe", pingOrdinaire())
@@ -316,13 +386,13 @@ class EssaiTest {
         assertEquals("ping mesuré à côté du tunnel, sans le couper", setOf("direct"), pings.keys)
         assertTrue("$pings", pings.getValue("direct") in 0..500 && Vpn.etat.value.ip != null)
 
-        reglages.reseauLocal = true
+        reglages.acces = Acces.PARTOUT
         Vpn.connecter(hote)
         Thread.sleep(500)
         attendre("reconnexion") { Vpn.etat.value.connecte && Vpn.etat.value.occupe == null }
         attendre("réponse dans le tunnel") { joindre("10.128.0.1", 80) == "A" }
         assertEquals("le réseau local reste joignable", "ouvert", joindre("10.0.2.2", 8137))
-        reglages.reseauLocal = false
+        reglages.acces = Acces.JAMAIS
 
         fermer()
         assertEquals("ouvert", joindre("10.0.2.2", 8137))
@@ -381,6 +451,12 @@ class EssaiTest {
         telephone.findObject(By.text("Réglages")).click()
         assertTrue(telephone.wait(Until.hasObject(By.text("Accès au réseau local")), 5_000))
         photo("4-reglages")
+        toucher("Accès au réseau local")
+        toucher("Chez moi")
+        voir("Tunnel n'est pas connecté", contient = true)
+        photo("4g-acces-deconnecte")
+        telephone.pressBack()
+        toucher("Réglages")
         toucher("Couper Internet à des applis")
         voir("Connecte-toi d'abord")
         photo("4e-applis")
@@ -464,12 +540,12 @@ class EssaiTest {
             assertTrue(" 1 received" in telephone.executeShellCommand("su $uid ping -c 1 -W 2 10.128.0.1"))
 
             // Le réseau local reste joignable, sauf si Android bloque tout ce qui ne passe pas par le VPN.
-            reglages.reseauLocal = true
+            reglages.acces = Acces.PARTOUT
             connecter()
             assertEquals("coupée, accès au réseau local", if (blocage) "" else EN_DIRECT, sorties())
             basculerCobaye(false)
             assertEquals("décochée", if (blocage) PAR_LE_VPN else "A6DA6D", sorties())
-            reglages.reseauLocal = false
+            reglages.acces = Acces.JAMAIS
             connecter()
         }
         reglerAndroid(PERMANENT, false)
@@ -520,6 +596,89 @@ class EssaiTest {
             repeat(10) { connecter(if (it % 2 == 0) hote else autre) }
         })
         assertTrue("l'essai voit une fuite", sortisEnDirect { fermer(); connecter() } > 0)
+    }
+
+    /**
+     * Le Wi-Fi de l'émulateur sert de maison, et son réseau mobile de dehors. Tous deux ont les mêmes adresses. Le
+     * blocage d'Android est désactivé : il rattraperait tout.
+     */
+    @Test
+    fun accesChezMoi() {
+        telephone.executeShellCommand("appops set ${app.packageName} ACTIVATE_VPN allow")
+        val reglages = Reglages(app)
+        reglages.majAuto = false
+        reglages.conf = Configs.lire(conf)
+        reglages.coupees = setOf(cobaye)
+        fun ouvert() = Vpn.etat.value.run { connecte && occupe == null && local }
+        fun ferme() = Vpn.etat.value.run { connecte && occupe == null && !local }
+        /** Une appli ordinaire, puis une appli coupée : elle ne passe jamais par le VPN. */
+        fun verifier(quand: String, ouvert: Boolean) {
+            assertEquals(quand, if (ouvert) "A6DA6D" else PAR_LE_VPN, sorties(Cobaye::faire))
+            assertEquals("$quand, appli coupée", if (ouvert) EN_DIRECT else "", sorties())
+        }
+        /** Combien d'interfaces Android a ouvertes pour nous [depuis] cette heure ? */
+        fun ouvertures(depuis: Long) = telephone.executeShellCommand("logcat -d -T ${depuis / 1000}.000 -s Vpn").lines()
+            .count { "Established by ${app.packageName}" in it }
+        fun wifi(allume: Boolean) = telephone.executeShellCommand("svc wifi " + if (allume) "enable" else "disable")
+        fun chrono(quoi: String, secondes: Int, condition: () -> Boolean) {
+            val debut = SystemClock.elapsedRealtime()
+            attendre(quoi, secondes, condition)
+            noter("$quoi en ${SystemClock.elapsedRealtime() - debut} ms, sur ${Vpn.lieu.value}")
+        }
+        try {
+            connecter()
+            ouvrirApp()
+            toucher("Réglages")
+            toucher("Accès au réseau local")
+            toucher("Chez moi")
+            voir("Réseau inconnu, accès fermé")
+            photo("9a-inconnu")
+            verifier("réseau inconnu", false)
+            toucher("Je suis chez moi")
+            voir("Tu es chez toi, accès ouvert")
+            photo("9b-chez-moi")
+            verifier("chez moi", true)
+
+            var depuis = System.currentTimeMillis()
+            wifi(false)
+            chrono("Wi-Fi coupé, accès fermé", 10, ::ferme)
+            attendre("le VPN tient, sur le réseau mobile", 30) { joindre("10.128.0.1", 80) == "A" }
+            verifier("dehors", false)
+            voir("Pas de Wi-Fi ni de câble, accès fermé")
+            photo("9c-dehors")
+            wifi(true)
+            chrono("Wi-Fi remis, accès rouvert", 60, ::ouvert)
+            verifier("de retour", true)
+            assertEquals("une interface à chaque changement, pas davantage", 2, ouvertures(depuis))
+
+            // Mêmes adresses IPv4, mais la box s'annonce en IPv6 : ce n'est pas celle qu'on a retenue.
+            telephone.executeShellCommand("su 0 ip -6 route add default via $BOX dev wlan0 proto 9 metric 4096")
+            chrono("autre box, accès fermé", 10, ::ferme)
+            voir("Réseau inconnu, accès fermé")
+            verifier("autre box", false)
+            toucher("Je suis chez moi")
+            attendre("celle-là aussi", 5, ::ouvert)
+            assertEquals(BOX, reglages.maisons.keys.last())
+            toucher("Maison 2")
+            trouver(By.clazz("android.widget.EditText")).text = "Bureau"
+            toucher("Enregistrer")
+            voir("Bureau")
+            photo("9d-deux-reseaux")
+
+            // Le réseau est regardé avant d'ouvrir le tunnel : une seule interface.
+            fermer()
+            depuis = System.currentTimeMillis()
+            connecter()
+            assertTrue("ouvert d'emblée", ouvert())
+            assertEquals(1, ouvertures(depuis))
+            trouver(By.desc("Oublier Bureau")).click()
+            attendre("oubliée, accès fermé", 5, ::ferme)
+            verifier("oubliée", false)
+        } finally {
+            telephone.executeShellCommand("su 0 ip -6 route del default via $BOX dev wlan0 proto 9 metric 4096")
+            wifi(true)
+            reglages.majAuto = true
+        }
     }
 
     /** Un autre VPN prend la place : Tunnel doit dire qu'il ne protège plus, et ne pas la reprendre tout seul. */
