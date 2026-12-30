@@ -98,12 +98,11 @@ object Configs {
     fun adresse(config: Config) =
         config.`interface`.addresses.map { it.address }.filterIsInstance<Inet4Address>().firstOrNull()?.hostAddress
 
-    /** La même config, vers un autre serveur : les clés d'AirVPN marchent sur tous. [ecartees] : hors du tunnel. */
-    fun pour(base: Config, ip: String, reseauLocal: Boolean, ecartees: Set<String> = emptySet()): Config {
+    /** La même config, vers un autre serveur : les clés d'AirVPN marchent sur tous. */
+    fun pour(base: Config, ip: String, reseauLocal: Boolean): Config {
         val i = base.`interface`
         val iface = Interface.Builder()
             .setKeyPair(i.keyPair)
-            .excludeApplications(ecartees)
             .addAddresses(i.addresses)
             .addDnsServers(i.dnsServers)
             .setMtu(i.mtu.orElse(1320))
@@ -185,11 +184,6 @@ class Reglages(context: Context) {
     var coupees: Set<String>
         get() = p.getStringSet("coupees", null)?.toSet() ?: emptySet()
         set(v) = p.edit { putStringSet("coupees", v) }
-
-    /** Android bloque-t-il Internet hors du VPN ? Dernière réponse connue. */
-    var blocage: Boolean
-        get() = p.getBoolean("blocage", false)
-        set(v) = p.edit { putBoolean("blocage", v) }
 
     var favoris: Set<String>
         get() = p.getStringSet("favoris", null)?.toSet() ?: emptySet()

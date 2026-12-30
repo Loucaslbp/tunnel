@@ -61,7 +61,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -70,6 +70,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // Les pages ouvertes depuis la feuille Réglages.
+
+/** Un réglage du VPN dans Android, relu quand on revient dans l'app. */
+@Composable
+fun reglageAndroid(etat: Etat, lire: () -> Boolean): Boolean {
+    var valeur by remember { mutableStateOf(false) }
+    val portee = rememberCoroutineScope()
+    LifecycleResumeEffect(etat.connecte) {
+        portee.launch { valeur = withContext(Dispatchers.IO) { lire() } }
+        onPauseOrDispose { }
+    }
+    return valeur
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,7 +99,7 @@ private fun Page(titre: String, fermer: () -> Unit, contenu: LazyListScope.() ->
     ) { marges -> LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = marges, content = contenu) }
 }
 
-/** Couper Internet à des applis. Le tunnel ne se rouvre qu'une fois, quand on quitte la page ou l'app. */
+/** Couper Internet à des applis. Chaque choix s'applique tout de suite, tunnel ouvert. */
 @Composable
 fun PageApplis(reglages: Reglages, etat: Etat, fermer: () -> Unit) {
     val contexte = LocalContext.current
@@ -97,13 +109,14 @@ fun PageApplis(reglages: Reglages, etat: Etat, fermer: () -> Unit) {
     var recherche by rememberSaveable { mutableStateOf("") }
     var systeme by rememberSaveable { mutableStateOf(false) }
     var explique by rememberSaveable { mutableStateOf(false) }
+    val permanent = reglageAndroid(etat, Vpn::permanent)
     LaunchedEffect(Unit) { applis = withContext(Dispatchers.IO) { Applis.lister(contexte) } }
-    LifecycleStartEffect(Unit) { onStopOrDispose { Vpn.ajusterBlocage() } }
 
     fun basculer(uid: Int, couper: Boolean) {
         val ensemble = applis.orEmpty().filter { it.uid == uid }.map { it.paquet }
         coupees = if (couper) coupees + ensemble else coupees - ensemble
         reglages.coupees = coupees
+        Vpn.couper()
     }
 
     val mot = simple(recherche.trim())
@@ -111,10 +124,9 @@ fun PageApplis(reglages: Reglages, etat: Etat, fermer: () -> Unit) {
         applis?.filter { mot in simple(it.nom) && (mot.isNotEmpty() || it.systeme == systeme) }
             ?.sortedBy { it.paquet !in enTete }
     }
-    val pret = etat.connecte && etat.blocage
     Page("Couper Internet", fermer) {
         item("etat") {
-            CarteBlocage(etat, { ouvrir(contexte, Intent(Settings.ACTION_VPN_SETTINGS)) }) { explique = true }
+            CarteApplis(etat, permanent, { ouvrir(contexte, Intent(Settings.ACTION_VPN_SETTINGS)) }) { explique = true }
         }
         item("recherche") {
             OutlinedTextField(
@@ -134,11 +146,8 @@ fun PageApplis(reglages: Reglages, etat: Etat, fermer: () -> Unit) {
         }
         else items(visibles, key = { it.paquet }) { a ->
             val couper = a.paquet in coupees
-            val coupee = pret && a.paquet in etat.coupees
             val detail = when {
-                couper && coupee -> "Internet coupé"
-                couper -> if (pret) "Coupée quand tu quittes cette page" else "Pas encore coupée"
-                coupee -> "Rétablie quand tu quittes cette page"
+                couper -> if (etat.connecte) "Internet coupé" else "Coupée dès que Tunnel est connecté"
                 a.paquet == Applis.SERVICES_GOOGLE -> "Les couper arrête les notifications de toutes tes applis"
                 else -> null
             }
@@ -155,31 +164,34 @@ fun PageApplis(reglages: Reglages, etat: Etat, fermer: () -> Unit) {
 
 private const val LIMITES =
     "C'est tout ou rien : une appli coupée ne peut plus se connecter, ni par le VPN, ni en direct.\n\n" +
-        "Android lui laisse une chose : demander l'adresse d'un site. Ces questions sortent hors du VPN, donc " +
-        "ton opérateur peut voir quels sites elle cherche.\n\n" +
+        "Ça ne tient que tant que Tunnel est connecté. « VPN permanent », dans Android, le connecte dès " +
+        "l'allumage et le garde connecté.\n\n" +
+        "À l'allumage, tout passe en direct pendant quelques secondes, le temps que Tunnel se connecte. " +
+        "« Bloquer les connexions sans VPN », juste dessous, coupe tout en attendant. Mais ton téléphone ne " +
+        "joint alors plus les appareils de la maison : NAS, domotique, Chromecast.\n\n" +
+        "Une appli coupée peut encore demander l'adresse d'un site. La question passe par le VPN : ton " +
+        "opérateur ne la voit pas. Et avec « Accès au réseau local », elle joint les appareils de la maison.\n\n" +
         "Ses notifications peuvent encore arriver, car elles passent par les services Google. Couper ces " +
         "services arrête les notifications de toutes tes applis.\n\n" +
-        "Certaines applis vont ensemble pour Android : en couper une coupe les autres.\n\n" +
-        "Avec ce blocage, ton téléphone ne joint plus en direct les appareils de la maison : NAS, domotique, " +
-        "Chromecast. « Accès au réseau local » n'y change rien."
+        "Certaines applis vont ensemble pour Android : en couper une coupe les autres."
 
-/** Ce qu'il manque pour que les applis soient vraiment coupées. */
+/** Ce qu'il faut pour que les applis soient coupées, et le restent. */
 @Composable
-private fun CarteBlocage(etat: Etat, regler: () -> Unit, expliquer: () -> Unit) {
+private fun CarteApplis(etat: Etat, permanent: Boolean, regler: () -> Unit, expliquer: () -> Unit) {
     val (titre, texte) = when {
         etat.occupe != null -> "Un instant…" to etat.occupe
-        !etat.connecte -> "Connecte-toi d'abord" to "Android ne coupe les applis que si Tunnel est connecté."
-        !etat.blocage -> "Il manque un réglage d'Android" to
-            "Touche la roue à côté de Tunnel, puis active « VPN permanent » et « Bloquer les connexions sans " +
-            "VPN ». Sans ça, rien n'est coupé."
-        else -> "Choisis les applis à couper" to "Tes choix s'appliquent quand tu quittes cette page."
+        !etat.connecte -> "Connecte-toi d'abord" to "Les applis ne sont coupées que si Tunnel est connecté."
+        permanent -> "Choisis les applis à couper" to "C'est immédiat."
+        else -> "Choisis les applis à couper" to
+            "C'est immédiat, et ça tient tant que Tunnel est connecté. Pour qu'il le soit toujours, touche la " +
+            "roue à côté de Tunnel, puis active « VPN permanent »."
     }
     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
             Text(titre, style = MaterialTheme.typography.titleMedium)
             Text(texte, style = MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (etat.connecte && !etat.blocage) Button(onClick = regler) { Text("Réglages VPN") }
+                if (etat.connecte && !permanent) Button(onClick = regler) { Text("Réglages VPN") }
                 TextButton(onClick = expliquer) { Text("Bon à savoir") }
             }
         }

@@ -22,6 +22,7 @@ android {
         versionCode = (findProperty("versionCode") as String? ?: "1").toInt()
         versionName = findProperty("versionName") as String? ?: "0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         buildConfigField("String", "DEPOT", "\"https://github.com/Loucaslbp/tunnel/releases\"")
         buildConfigField("String", "AIRVPN", "\"https://airvpn.org/api\"")
     }
@@ -50,6 +51,9 @@ android {
     }
     testBuildType = "essai"
     sourceSets.getByName("debug").res.srcDir("src/essai/res")
+    // Le moteur compilé par ../moteur/compiler.sh remplace ceux de la bibliothèque officielle.
+    sourceSets.getByName("main").jniLibs.srcDir("../moteur/build/jni")
+    packaging.jniLibs.excludes += "**/libwg*.so"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -73,7 +77,7 @@ kotlin {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
-    implementation("com.wireguard.android:tunnel:1.0.20260102") // officielle, par l'équipe WireGuard
+    implementation("com.wireguard.android:tunnel:1.0.20260102") // officielle : lecture des configs et des clés
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") // lecture des QR codes, hors ligne
     implementation(platform("androidx.compose:compose-bom:2025.09.00"))
     implementation("androidx.compose.material3:material3")

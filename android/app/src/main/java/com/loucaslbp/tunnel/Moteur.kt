@@ -1,0 +1,122 @@
+package com.loucaslbp.tunnel
+
+import android.content.Context
+import android.content.Intent
+import android.net.VpnService
+import android.os.ParcelFileDescriptor
+import com.wireguard.config.Config
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import java.net.InetAddress
+import java.net.InetSocketAddress
+
+/** L'interface du VPN, et dessus WireGuard et notre filtre, compilés depuis android/moteur. */
+object Moteur {
+    private var tun: ParcelFileDescriptor? = null
+    private var config: Config? = null
+    val ouvert get() = tun != null
+
+    init {
+        System.loadLibrary("moteur")
+    }
+
+    private external fun demarrer(tun: Int): Boolean
+    private external fun configurer(config: String): Boolean
+    private external fun prise(v6: Boolean): Int
+    private external fun arreter()
+
+    /** Remplace la liste des applis coupées, même tunnel ouvert. */
+    external fun couper(uids: IntArray)
+
+    /** Ce qui est passé dans le tunnel depuis son ouverture, dans les deux sens. */
+    external fun octets(): Long
+
+    /**
+     * Ouvre le tunnel, ou change de serveur. L'interface est gardée tant qu'elle convient : pendant qu'Android
+     * en change, les applis sortent en direct un court instant.
+     */
+    fun ouvrir(service: VpnService, voulue: Config) {
+        // Le dernier appel ne change rien, mais Android ne l'accepte que si notre VPN est vraiment ouvert.
+        val gardee = tun?.takeIf { memeInterface(voulue) && service.setUnderlyingNetworks(null) }
+        val nouvelle = gardee ?: etablir(service, voulue)
+        val demarre = demarrer(nouvelle.dup().detachFd())
+        if (gardee == null) tun?.close()
+        tun = nouvelle
+        config = voulue
+        // Rien ne part avant la suite : WireGuard doit d'abord pouvoir passer à côté du VPN.
+        service.protect(prise(false))
+        service.protect(prise(true))
+        if (!demarre || !configurer(voulue.toWgUserspaceString())) {
+            fermer()
+            throw Erreur("Le moteur du tunnel ne démarre pas.")
+        }
+    }
+
+    fun fermer() {
+        arreter()
+        tun?.close()
+        tun = null
+    }
+
+    private fun memeInterface(voulue: Config) = config?.let {
+        it.`interface` == voulue.`interface` && it.peers.single().allowedIps == voulue.peers.single().allowedIps
+    } ?: false
+
+    private fun etablir(service: VpnService, config: Config): ParcelFileDescriptor {
+        val i = config.`interface`
+        val b = service.Builder().setSession("airvpn").setMtu(i.mtu.get()).setMetered(false)
+        i.addresses.forEach { b.addAddress(it.address, it.mask) }
+        i.dnsServers.forEach { b.addDnsServer(it) }
+        config.peers.single().allowedIps.forEach { b.addRoute(it.address, it.mask) }
+        return b.establish() ?: throw Erreur("Ouvre Tunnel et autorise la connexion VPN.")
+    }
+
+    /** Appelée par le filtre : à quelle appli est cette connexion ? */
+    @JvmStatic
+    private fun proprietaire(protocole: Int, source: ByteArray, portSource: Int, dest: ByteArray, portDest: Int) =
+        Vpn.reseaux.getConnectionOwnerUid(
+            protocole, InetSocketAddress(InetAddress.getByAddress(source), portSource),
+            InetSocketAddress(InetAddress.getByAddress(dest), portDest)
+        )
+}
+
+/** Le service VPN, tel qu'Android le lance et l'arrête. */
+class ServiceVpn : VpnService() {
+    override fun onCreate() {
+        actif.value = this
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        actif.value = this
+        // Android le lance sans le nommer pour « VPN permanent », et sans rien dire après un plantage.
+        if (intent?.component == null) Vpn.reprendre()
+        return START_STICKY
+    }
+
+    /** Un autre VPN prend la place, ou « VPN permanent » est retiré. */
+    override fun onRevoke() {
+        Vpn.fermeParAndroid()
+    }
+
+    override fun onDestroy() {
+        actif.compareAndSet(this, null)
+        Vpn.fermeParAndroid()
+    }
+
+    companion object {
+        private val actif = MutableStateFlow<ServiceVpn?>(null)
+
+        suspend fun lancer(context: Context): ServiceVpn {
+            if (actif.value == null) context.startService(Intent(context, ServiceVpn::class.java))
+            return withTimeoutOrNull(5000) { actif.filterNotNull().first() }
+                ?: throw Erreur("Android n'a pas lancé le service VPN.")
+        }
+
+        fun arreter() {
+            actif.value?.stopSelf()
+            actif.value = null
+        }
+    }
+}

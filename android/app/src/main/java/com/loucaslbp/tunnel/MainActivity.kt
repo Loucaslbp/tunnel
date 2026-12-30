@@ -509,13 +509,9 @@ private fun FeuilleReglages(
     var mieux by remember { mutableStateOf(reglages.meilleurAuDemarrage) }
     var veille by remember { mutableStateOf(reglages.veille) }
     var confirme by remember { mutableStateOf(false) }
-    var permanent by remember { mutableStateOf(false) }
-    val blocage = etat.connecte && etat.blocage
-    val portee = rememberCoroutineScope()
-    LifecycleResumeEffect(etat.connecte) {
-        portee.launch { permanent = withContext(Dispatchers.IO) { Vpn.permanent() } }
-        onPauseOrDispose { }
-    }
+    val permanent = reglageAndroid(etat, Vpn::permanent)
+    val blocage = reglageAndroid(etat, Vpn::blocage)
+    val coupees = remember { Applis.presentes(contexte, reglages.coupees).size }
 
     @Composable
     fun ligne(titre: String, detail: String? = null, fin: @Composable (() -> Unit)? = null, action: () -> Unit) =
@@ -547,10 +543,10 @@ private fun FeuilleReglages(
             ligne(
                 "Couper Internet à des applis",
                 when {
-                    reglages.coupees.isEmpty() -> "Elles ne se connectent plus, ni par le VPN, ni en direct"
-                    !blocage -> "Rien n'est coupé pour l'instant : ouvre pour voir ce qu'il manque"
-                    etat.coupees.size == 1 -> "1 appli coupée"
-                    else -> "${etat.coupees.size} applis coupées"
+                    coupees == 0 -> "Elles ne se connectent plus, ni par le VPN, ni en direct"
+                    !etat.connecte -> "Rien n'est coupé tant que Tunnel n'est pas connecté"
+                    coupees == 1 -> "1 appli coupée"
+                    else -> "$coupees applis coupées"
                 },
                 action = applis
             )

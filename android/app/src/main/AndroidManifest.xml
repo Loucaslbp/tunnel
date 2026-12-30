@@ -65,6 +65,19 @@
                 android:value="true" />
         </service>
 
+        <service
+            android:name=".ServiceVpn"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+        <!-- Celui de la bibliothèque WireGuard : Android pourrait le lancer à la place du nôtre -->
+        <service
+            android:name="com.wireguard.android.backend.GoBackend$VpnService"
+            tools:node="remove" />
+
         <receiver
             android:name=".SuiviMaj"
             android:exported="false" />
