@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -38,15 +39,19 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -56,7 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,6 +80,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -136,7 +142,7 @@ fun Ecran(activite: MainActivity) {
     var forcer by remember { mutableStateOf(false) } // remesurer même si c'est récent
     var explique by rememberSaveable { mutableStateOf(false) }
     var recherche by rememberSaveable { mutableStateOf("") }
-    var montreReglages by rememberSaveable { mutableStateOf(false) }
+    val panneau = rememberDrawerState(DrawerValue.Closed) // les réglages
     var montreApplis by rememberSaveable { mutableStateOf(false) }
     var montreCompte by rememberSaveable { mutableStateOf(false) }
     var montreMaison by rememberSaveable { mutableStateOf(false) }
@@ -262,6 +268,10 @@ fun Ecran(activite: MainActivity) {
         fichier.launch(arrayOf("*/*"))
     }
 
+    fun replier() {
+        portee.launch { panneau.close() }
+    }
+
     if (montreApplis) PageApplis(reglages, etat) { montreApplis = false }
     else if (montreCompte) PageCompte(reglages, conf?.let(Configs::adresse), { alerte = it }) { montreCompte = false }
     else if (montreMaison) PageMaison(reglages, etat, box, { scanner(true) }, { choisirFichier(true) }, {
@@ -269,99 +279,129 @@ fun Ecran(activite: MainActivity) {
         box = null
         Vpn.constater()
     }) { montreMaison = false }
-    else Scaffold(
-        topBar = {
-            CenterAlignedTopAppBar(
-                title = { Text("Tunnel") },
-                actions = { TextButton(onClick = { montreReglages = true }) { Text("Réglages") } }
-            )
-        },
-        snackbarHost = { SnackbarHost(messages) }
-    ) { marges ->
-        val mot = simple(recherche.trim())
-        val evites = remember(etat, pays) { Vpn.evites() }
-        fun meilleur(p: Pays) = p.meilleur(tri, pings, evites)
-        fun detail(p: Pays, s: Serveur): String {
-            val n = p.serveurs.size
-            val nombre = "$n serveur${if (n > 1) "s" else ""}"
-            val ping = pings[s.lieu]?.let { "$it\u00A0ms" } ?: if (mesure) "mesure du ping…" else "ping inconnu"
-            return when (tri) {
-                Tri.CONSEIL -> "${s.ville}, $ping, ${ecrireDebit(s.libre)}"
-                Tri.DEBIT -> "$nombre, ${ecrireDebit(s.libre)} libres"
-                Tri.PING -> "$nombre, $ping"
-                Tri.CHARGE, Tri.NOM -> "$nombre, ${s.charge} % de charge"
-            }
-        }
-        val visibles = remember(pays, mot, favoris, tri, pings, evites) {
-            pays.filter { mot in it.mots }.sortedWith(
-                compareBy(
-                    { it.code !in favoris },
-                    { if (tri == Tri.NOM) 0.0 else rang(meilleur(it), tri, pings) },
-                    { simple(it.nom) })
-            )
-        }
-        val enAvant = remember(pays, tri, pings, evites) { conseille(pays, tri, pings, evites) }
-        fun choisir(s: Serveur, voulu: String?) {
-            reglages.voulu = voulu
-            aller(s)
-        }
-        LazyColumn(Modifier.fillMaxWidth(), defilement, marges) {
-            (maj as? EtatMaj.Prete)?.let { prete ->
-                item("maj") { CarteMaj(prete.version, etat.connecte) { installerMaj(activite) } }
-            }
-            item("etat") {
-                val propose = etat.serveur?.let { s -> pays.find { it.code == s.code }?.let(::meilleur) ?: s }
-                    ?: enAvant?.let(::meilleur)
-                Etat(
-                    etat, conf, propose, { if (etat.serveur == null) choisir(it, null) else aller(it) },
-                    { scanner() }, { choisirFichier() },
-                    etat.maison.takeIf { box != null || reglages.acces != Acces.JAMAIS }, { montreMaison = true }
+    else ModalNavigationDrawer(
+        drawerContent = {
+            // À côté du panneau, on voit toujours l'écran : y toucher le referme.
+            ModalDrawerSheet(panneau, Modifier.padding(end = 56.dp).width(360.dp)) {
+                if (!panneau.isClosed || panneau.isAnimationRunning) PanneauReglages(
+                    reglages, etat, conf != null,
+                    fermer = ::replier,
+                    applis = { replier(); montreApplis = true },
+                    compte = { replier(); montreCompte = true },
+                    maison = { replier(); montreMaison = true },
+                    actualiser = { replier(); forcer = true; lectures++ },
+                    chercherMaj = { replier(); Maj.chercher(activite, demande = true) },
+                    scanner = { replier(); scanner() },
+                    fichier = { replier(); choisirFichier() },
+                    oublier = {
+                        replier()
+                        if (etat.connecte) Vpn.deconnecter()
+                        reglages.conf = null
+                        conf = null
+                    }
                 )
             }
-            if (conf != null) {
-                item("recherche") {
-                    OutlinedTextField(
-                        recherche, { recherche = it }, singleLine = true,
-                        placeholder = { Text("Chercher un pays ou une ville") },
-                        shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+        },
+        drawerState = panneau, gesturesEnabled = panneau.isOpen // sinon, il s'ouvrirait en faisant défiler les tris
+    ) {
+        Scaffold(
+            topBar = {
+                CenterAlignedTopAppBar(
+                    title = { Text("Tunnel") },
+                    navigationIcon = {
+                        IconButton({ portee.launch { panneau.open() } }) {
+                            Icon(painterResource(R.drawable.ic_menu), "Réglages")
+                        }
+                    }
+                )
+            },
+            snackbarHost = { SnackbarHost(messages) }
+        ) { marges ->
+            val mot = simple(recherche.trim())
+            val evites = remember(etat, pays) { Vpn.evites() }
+            fun meilleur(p: Pays) = p.meilleur(tri, pings, evites)
+            fun detail(p: Pays, s: Serveur): String {
+                val n = p.serveurs.size
+                val nombre = "$n serveur${if (n > 1) "s" else ""}"
+                val ping = pings[s.lieu]?.let { "$it\u00A0ms" } ?: if (mesure) "mesure du ping…" else "ping inconnu"
+                return when (tri) {
+                    Tri.CONSEIL -> "${s.ville}, $ping, ${ecrireDebit(s.libre)}"
+                    Tri.DEBIT -> "$nombre, ${ecrireDebit(s.libre)} libres"
+                    Tri.PING -> "$nombre, $ping"
+                    Tri.CHARGE, Tri.NOM -> "$nombre, ${s.charge} % de charge"
+                }
+            }
+            val visibles = remember(pays, mot, favoris, tri, pings, evites) {
+                pays.filter { mot in it.mots }.sortedWith(
+                    compareBy(
+                        { it.code !in favoris },
+                        { if (tri == Tri.NOM) 0.0 else rang(meilleur(it), tri, pings) },
+                        { simple(it.nom) })
+                )
+            }
+            val enAvant = remember(pays, tri, pings, evites) { conseille(pays, tri, pings, evites) }
+            fun choisir(s: Serveur, voulu: String?) {
+                reglages.voulu = voulu
+                aller(s)
+            }
+            LazyColumn(Modifier.fillMaxWidth(), defilement, marges) {
+                (maj as? EtatMaj.Prete)?.let { prete ->
+                    item("maj") { CarteMaj(prete.version, etat.connecte) { installerMaj(activite) } }
+                }
+                item("etat") {
+                    val propose = etat.serveur?.let { s -> pays.find { it.code == s.code }?.let(::meilleur) ?: s }
+                        ?: enAvant?.let(::meilleur)
+                    Etat(
+                        etat, conf, propose, { if (etat.serveur == null) choisir(it, null) else aller(it) },
+                        { scanner() }, { choisirFichier() },
+                        etat.maison.takeIf { box != null || reglages.acces != Acces.JAMAIS }, { montreMaison = true }
                     )
                 }
-                item("tri") {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                        Arrangement.spacedBy(8.dp)
-                    ) {
-                        Tri.entries.forEach { t -> FilterChip(t == tri, { trier(t) }, { Text(t.titre) }) }
+                if (conf != null) {
+                    item("recherche") {
+                        OutlinedTextField(
+                            recherche, { recherche = it }, singleLine = true,
+                            placeholder = { Text("Chercher un pays ou une ville") },
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
                     }
-                }
-                if (mot.isEmpty() && enAvant != null) item("en-avant") {
-                    val s = meilleur(enAvant)
-                    Ligne("⚡", tri.enAvant, "${enAvant.nom}, ${detail(enAvant, s)}", etat.occupe == null, { choisir(s, null) }) {
-                        TextButton(onClick = { explique = true }) { Text("Pourquoi ?") }
-                    }
-                }
-                items(visibles, key = { it.code }) { p ->
-                    val s = meilleur(p)
-                    val ici = etat.connecte && etat.serveur?.code == p.code
-                    val favori = p.code in favoris
-                    Ligne(
-                        drapeau(p.code), p.nom, detail(p, s) + if (ici) ", connecté" else "",
-                        etat.occupe == null, { choisir(s, p.code) }, ici
-                    ) {
-                        if (tri == Tri.CONSEIL) qualite(s, pings[s.lieu])?.let {
-                            Text(it.texte, color = it.couleur(), style = MaterialTheme.typography.labelLarge)
+                    item("tri") {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                            Arrangement.spacedBy(8.dp)
+                        ) {
+                            Tri.entries.forEach { t -> FilterChip(t == tri, { trier(t) }, { Text(t.titre) }) }
                         }
-                        IconToggleButton(favori, {
-                            favoris = if (it) favoris + p.code else favoris - p.code
-                            reglages.favoris = favoris
-                        }) {
-                            Text(
-                                if (favori) "★" else "☆", fontSize = 22.sp,
-                                modifier = Modifier.clearAndSetSemantics {
-                                    contentDescription = "${p.nom} en favori"
-                                }
-                            )
+                    }
+                    if (mot.isEmpty() && enAvant != null) item("en-avant") {
+                        val s = meilleur(enAvant)
+                        Ligne("⚡", tri.enAvant, "${enAvant.nom}, ${detail(enAvant, s)}", etat.occupe == null, { choisir(s, null) }) {
+                            TextButton(onClick = { explique = true }) { Text("Pourquoi ?") }
+                        }
+                    }
+                    items(visibles, key = { it.code }) { p ->
+                        val s = meilleur(p)
+                        val ici = etat.connecte && etat.serveur?.code == p.code
+                        val favori = p.code in favoris
+                        Ligne(
+                            drapeau(p.code), p.nom, detail(p, s) + if (ici) ", connecté" else "",
+                            etat.occupe == null, { choisir(s, p.code) }, ici
+                        ) {
+                            if (tri == Tri.CONSEIL) qualite(s, pings[s.lieu])?.let {
+                                Text(it.texte, color = it.couleur(), style = MaterialTheme.typography.labelLarge)
+                            }
+                            IconToggleButton(favori, {
+                                favoris = if (it) favoris + p.code else favoris - p.code
+                                reglages.favoris = favoris
+                            }) {
+                                Text(
+                                    if (favori) "★" else "☆", fontSize = 22.sp,
+                                    modifier = Modifier.clearAndSetSemantics {
+                                        contentDescription = "${p.nom} en favori"
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -369,23 +409,6 @@ fun Ecran(activite: MainActivity) {
         }
     }
 
-    if (montreReglages) FeuilleReglages(
-        reglages, etat, conf != null,
-        fermer = { montreReglages = false },
-        applis = { montreReglages = false; montreApplis = true },
-        compte = { montreReglages = false; montreCompte = true },
-        maison = { montreReglages = false; montreMaison = true },
-        actualiser = { montreReglages = false; forcer = true; lectures++ },
-        chercherMaj = { montreReglages = false; Maj.chercher(activite, demande = true) },
-        scanner = { montreReglages = false; scanner() },
-        fichier = { montreReglages = false; choisirFichier() },
-        oublier = {
-            montreReglages = false
-            if (etat.connecte) Vpn.deconnecter()
-            reglages.conf = null
-            conf = null
-        }
-    )
     if (explique) AlertDialog(
         onDismissRequest = { explique = false },
         title = { Text("Comment le meilleur serveur est choisi") },
@@ -522,9 +545,8 @@ fun Ligne(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FeuilleReglages(
+private fun PanneauReglages(
     reglages: Reglages, etat: Etat, aUneConf: Boolean, fermer: () -> Unit, applis: () -> Unit, compte: () -> Unit,
     maison: () -> Unit, actualiser: () -> Unit, chercherMaj: () -> Unit, scanner: () -> Unit, fichier: () -> Unit,
     oublier: () -> Unit
@@ -546,8 +568,15 @@ private fun FeuilleReglages(
             colors = ListItemDefaults.colors(Color.Transparent)
         )
 
-    ModalBottomSheet(fermer, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+    Column {
+        Row(Modifier.height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(fermer) { Icon(painterResource(R.drawable.ic_fermer), "Fermer les réglages") }
+            Text(
+                "Réglages de l'app", Modifier.padding(start = 4.dp).semantics { heading() },
+                style = MaterialTheme.typography.titleLarge
+            )
+        }
+        Column(Modifier.verticalScroll(rememberScrollState())) {
             fun changeMieux(v: Boolean) {
                 mieux = v
                 reglages.meilleurAuDemarrage = v
@@ -560,6 +589,10 @@ private fun FeuilleReglages(
                 auto = v
                 reglages.majAuto = v
             }
+            ligne("Comprendre chaque option", "Le guide, sur GitHub") {
+                ouvrir(contexte, Intent(Intent.ACTION_VIEW, Uri.parse(BuildConfig.GUIDE)))
+            }
+            HorizontalDivider()
             ligne(
                 "Couper Internet à des applis",
                 when {

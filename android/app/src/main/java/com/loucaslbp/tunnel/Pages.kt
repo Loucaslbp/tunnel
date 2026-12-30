@@ -74,7 +74,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// Les pages ouvertes depuis la feuille Réglages.
+// Les pages ouvertes depuis les réglages.
 
 /** Un réglage du VPN dans Android, relu quand on revient dans l'app. */
 @Composable
