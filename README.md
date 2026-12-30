@@ -5,6 +5,8 @@
 Choisis un pays, clique, c'est connecté. Tunnel remplace l'app officielle d'AirVPN par une petite
 app claire, et prépare aussi les configs de tes autres machines (NAS, téléphone).
 
+**[Le guide explique chaque bouton et chaque réglage](GUIDE.md)**, avec des images.
+
 <p align="center"><img src="docs/linux.png" width="700" alt="Tunnel sur Linux : connecté au Royaume-Uni avec le classement des pays, puis l'onglet des serveurs perso"></p>
 
 - **Une seule config pour tous les pays.** Pas besoin d'en générer une par serveur.
@@ -82,19 +84,19 @@ jusqu'au prochain réseau.
 
 **Pour voir qui utilise ton compte**, crée une clé API sur
 [AirVPN](https://airvpn.org/apisettings/), active-la, puis colle-la en bas de l'onglet **Appareils**
-du PC, ou dans **Réglages > Ton compte AirVPN** sur le téléphone. Elle donne accès à ton compte : ne
+du PC, ou dans **☰ > Ton compte AirVPN** sur le téléphone. Elle donne accès à ton compte : ne
 la partage avec personne.
 
-**Pour joindre ton NAS ou ta domotique depuis le téléphone**, ouvre **Réglages > Ma maison** quand tu es
+**Pour joindre ton NAS ou ta domotique depuis le téléphone**, ouvre **☰ > Ma maison** quand tu es
 chez toi, et touche **Je suis chez moi** : Tunnel retient ce réseau. L'accès en direct s'y ouvre tout seul,
 et se ferme ailleurs. *Bloquer les connexions sans VPN*, dans Android, bloque aussi cet accès.
 
 **Pour les joindre aussi en 4G**, active le serveur WireGuard de ta Freebox (Freebox OS, Paramètres, Serveur
-VPN) et crée un utilisateur rien que pour le téléphone. Dans **Réglages > Ma maison**, touche **Scanner le
+VPN) et crée un utilisateur rien que pour le téléphone. Dans **☰ > Ma maison**, touche **Scanner le
 QR code** : Tunnel te dit si ta box répond. Loin de chez toi, tout marche alors aux mêmes adresses, sans
 rien toucher. Sur l'écran principal, une ligne dit par où passe ta maison.
 
-**Pour couper Internet à des applis** sur Android, ouvre **Réglages > Couper Internet à des applis**
+**Pour couper Internet à des applis** sur Android, ouvre **☰ > Couper Internet à des applis**
 et coche-les. C'est immédiat, et ça tient tant que Tunnel est connecté. Pour qu'il le soit toujours,
 active *VPN permanent* dans Android : la page t'y emmène.
 
@@ -134,7 +136,7 @@ lourde (25 Mo) à travers chaque serveur, et classe du plus rapide au plus lent 
 AirVPN additionne l'envoi et la réception dans ses chiffres. Tunnel affiche la moitié, ce dont tu
 profites vraiment. Un serveur qui ne répond pas est évité pendant 10 minutes.
 
-**Changer de serveur s'il sature** (menu sur Linux, Réglages sur Android) vérifie ton serveur toutes
+**Changer de serveur s'il sature** (☰ sur Linux comme sur Android) vérifie ton serveur toutes
 les 15 minutes, même app fermée. Sur Android, rien ne tourne quand l'écran est éteint. Tunnel n'en
 change que s'il est saturé, en panne ou retiré, et si un autre fait au moins deux fois mieux : chaque
 changement coupe les connexions en cours. Il laisse finir les gros téléchargements (plus de
@@ -166,7 +168,7 @@ pendant un changement de pays, rien ne sort en clair.
   depuis les réglages du bureau. Le réseau local reste joignable.
 - *Se connecter à l'allumage du PC* agit une fois la session ouverte : les toutes premières secondes
   ne passent pas encore par le VPN.
-- Sur Android, **Réglages > Démarrer avec le téléphone** ouvre le bon écran. *VPN permanent* connecte
+- Sur Android, **☰ > Démarrer avec le téléphone** ouvre le bon écran. *VPN permanent* connecte
   dès l'allumage, au serveur recommandé. *Bloquer les connexions sans VPN* coupe Internet tant que
   Tunnel n'est pas connecté, et l'accès direct aux appareils de la maison dans tous les cas.
 - Sur Android, quand l'accès en direct à ta maison s'ouvre ou se ferme, tout passe en direct pendant environ
