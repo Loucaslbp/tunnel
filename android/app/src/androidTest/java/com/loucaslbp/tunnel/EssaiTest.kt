@@ -639,10 +639,10 @@ class EssaiTest {
             connecter()
             Cobaye.faire("suivre", "$ip 82")
             connecter()
-            Thread.sleep(1000)
+            Thread.sleep(3000) // passé le début, Android tarde à dire ce qu'il a reçu, et le moteur est en retard
             assertTrue("même serveur : les connexions continuent", silence(Cobaye::faire) < 1000)
             connecter(autre)
-            assertTrue("autre serveur : elles sont rompues, et l'appli le sait", silence(Cobaye::faire) > 60_000)
+            attendre("autre serveur : elles sont rompues, et l'appli le sait", 5) { silence(Cobaye::faire) > 60_000 }
         }
         assertEquals("dix changements de serveur", 0, sortisEnDirect {
             repeat(10) { connecter(if (it % 2 == 0) hote else autre) }

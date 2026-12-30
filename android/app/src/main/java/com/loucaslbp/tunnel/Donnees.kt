@@ -290,6 +290,11 @@ class Reglages(context: Context) {
         get() = p.getInt("allumage", -1)
         set(v) = p.edit { putInt("allumage", v) }
 
+    /** Vrai du moment où le tunnel s'ouvre à celui où on le ferme. Une app tuée laisse donc vrai. */
+    var ouvert: Boolean
+        get() = p.getBoolean("ouvert", false)
+        set(v) = p.edit { putBoolean("ouvert", v) }
+
     var majAuto: Boolean
         get() = p.getBoolean("majAuto", true)
         set(v) = p.edit { putBoolean("majAuto", v) }
