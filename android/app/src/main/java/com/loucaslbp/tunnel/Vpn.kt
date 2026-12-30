@@ -253,8 +253,10 @@ object Vpn : Tunnel {
             if (!e.connecte || e.serveur == null) return@withLock
             reglages.blocage = blocage()
             interne.update { it.copy(blocage = reglages.blocage) }
-            // Plus permanent : Android est en train de fermer le tunnel, on ne le rouvre pas.
-            if (aEcarter() != e.coupees && permanent()) etablir(e.serveur, "Mise à jour des applis coupées…")
+            if (aEcarter() == e.coupees) return@withLock
+            if (permanent()) etablir(e.serveur, "Mise à jour des applis coupées…")
+            // Plus permanent : Android vient de fermer le VPN, et la bibliothèque ne l'apprend pas toujours.
+            else runCatching { moteur.setState(this@Vpn, Tunnel.State.DOWN, null) }
         }
     }
 
