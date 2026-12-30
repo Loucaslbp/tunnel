@@ -154,7 +154,9 @@ fun PageApplis(reglages: Reglages, etat: Etat, fermer: () -> Unit) {
 }
 
 private const val LIMITES =
-    "C'est tout ou rien : une appli coupée n'a plus Internet du tout, ni par le VPN, ni en direct.\n\n" +
+    "C'est tout ou rien : une appli coupée ne peut plus se connecter, ni par le VPN, ni en direct.\n\n" +
+        "Android lui laisse une chose : demander l'adresse d'un site. Ces questions sortent hors du VPN, donc " +
+        "ton opérateur peut voir quels sites elle cherche.\n\n" +
         "Ses notifications peuvent encore arriver, car elles passent par les services Google. Couper ces " +
         "services arrête les notifications de toutes tes applis.\n\n" +
         "Certaines applis vont ensemble pour Android : en couper une coupe les autres.\n\n" +

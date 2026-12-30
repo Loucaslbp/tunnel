@@ -84,7 +84,9 @@ la partage avec personne.
 et coche-les. Il faut aussi activer *VPN permanent* et *Bloquer les connexions sans VPN* dans
 Android : la page t'y emmène.
 
-- C'est tout ou rien : une appli coupée n'a plus Internet, ni par le VPN, ni en direct.
+- C'est tout ou rien : une appli coupée ne peut plus se connecter, ni par le VPN, ni en direct.
+- Android lui laisse une chose : demander l'adresse d'un site (le DNS). Ces questions sortent hors du
+  VPN, donc ton opérateur peut voir quels sites elle cherche.
 - Ses notifications peuvent encore arriver, car elles passent par les services Google. Couper ces
   services arrête celles de toutes tes applis.
 - Avec ce blocage, le téléphone ne joint plus en direct les appareils de la maison (NAS, domotique,

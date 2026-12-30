@@ -547,7 +547,7 @@ private fun FeuilleReglages(
             ligne(
                 "Couper Internet à des applis",
                 when {
-                    reglages.coupees.isEmpty() -> "Celles que tu choisis n'ont plus rien, ni par le VPN, ni en direct"
+                    reglages.coupees.isEmpty() -> "Elles ne se connectent plus, ni par le VPN, ni en direct"
                     !blocage -> "Rien n'est coupé pour l'instant : ouvre pour voir ce qu'il manque"
                     etat.coupees.size == 1 -> "1 appli coupée"
                     else -> "${etat.coupees.size} applis coupées"
