@@ -1,5 +1,7 @@
 package com.loucaslbp.tunnel
 
+import android.app.Activity
+import android.app.Instrumentation
 import android.content.Intent
 import android.net.IpPrefix
 import android.net.LinkProperties
@@ -115,6 +117,15 @@ class EssaiTest {
     }
 
     private fun toucher(texte: String) = trouver(By.text(texte)).click()
+
+    /** Touche « Scanner le QR code », et fait comme si la caméra avait lu ce texte. */
+    private fun scanner(texte: String) {
+        val lu = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().putExtra("SCAN_RESULT", texte))
+        val camera = instrumentation.addMonitor("com.journeyapps.barcodescanner.CaptureActivity", lu, true)
+        toucher("Scanner le QR code")
+        attendre("scanner ouvert", 5) { camera.hits > 0 }
+        instrumentation.removeMonitor(camera)
+    }
 
     /** Un essai raté ne laisse rien au suivant : ni tunnel ouvert, ni réglage d'Android. */
     @Before
@@ -823,6 +834,15 @@ class EssaiTest {
         toucher("Par ma box")
         voir("Ajoute d'abord ta box")
         photo("10e-ajouter")
+        scanner(conf)
+        voir("C'est ta config AirVPN, pas celle de ta box.")
+        toucher("OK")
+        verifier("mauvais QR code", false)
+        bas()
+        photo("10f-ajouter")
+        scanner(confBox)
+        voir("Ta box répond")
+        verifier("ajoutée par son QR code", true)
         reglages.majAuto = true
     }
 
