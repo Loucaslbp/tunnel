@@ -13,7 +13,6 @@ import android.net.VpnService
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job

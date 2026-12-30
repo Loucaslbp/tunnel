@@ -81,7 +81,7 @@ object Moteur {
         Vpn.reseaux.getConnectionOwnerUid(
             protocole, InetSocketAddress(InetAddress.getByAddress(source), portSource),
             InetSocketAddress(InetAddress.getByAddress(dest), portDest)
-        ).also { android.util.Log.d("Proprio", "$protocole $portSource $portDest $it") } // mesure à retirer
+        )
 }
 
 /** Le service VPN, tel qu'Android le lance et l'arrête. */
