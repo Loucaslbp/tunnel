@@ -207,6 +207,8 @@ echo "  ok    tunnel ouvert tout seul, et plus rien pour l'appli coupée"
 
 echo "L'appli coupée, réinstallée"
 adb uninstall $app.test >/dev/null
+# Une appli jamais vue : Tunnel relit la liste, et n'y trouve plus personne à couper
+adb shell su 19999 nc -w 1 -W 1 10.128.0.1 80 </dev/null >/dev/null || true
 adb install "$sorties/androidTest/essai/app-essai-androidTest.apk" >/dev/null
 adb shell cmd deviceidle whitelist +$app.test >/dev/null
 coupee=$(uid $app.test)
