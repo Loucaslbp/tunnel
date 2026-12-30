@@ -1,6 +1,7 @@
 package com.loucaslbp.tunnel
 
 import android.content.Intent
+import android.net.VpnService
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
@@ -11,6 +12,7 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
+import com.wireguard.android.backend.GoBackend
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -32,6 +34,7 @@ import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.Future
 
 // Dans les réglages d'Android
 private const val PERMANENT = "Always-on VPN"
@@ -110,6 +113,24 @@ class EssaiTest {
     private fun fermer() {
         Vpn.deconnecter()
         attendre("déconnexion") { !Vpn.etat.value.connecte && Vpn.etat.value.occupe == null }
+    }
+
+    private fun connecter() {
+        Vpn.connecter(hote)
+        Thread.sleep(500)
+        // Le faux AirVPN est lui-même sur le réseau local : avec cet accès, il ne peut pas confirmer l'IP.
+        attendre("connexion") {
+            Vpn.etat.value.run { connecte && occupe == null && (ip != null || Reglages(app).reseauLocal) }
+        }
+    }
+
+    /**
+     * La bibliothèque WireGuard n'apprendra pas qu'Android ferme le VPN. Cela arrive après un changement de
+     * serveur, si Android recrée le service avant qu'elle ait fini de quitter l'ancien.
+     */
+    private fun rendreSourde() {
+        val service = GoBackend::class.java.getDeclaredField("vpnService").apply { isAccessible = true }.get(null)
+        ((service as Future<*>).get() as GoBackend.VpnService).setOwner(null)
     }
 
     private fun surLeDisque() = File(app.dataDir, "shared_prefs/tunnel.xml").readText()
@@ -404,14 +425,6 @@ class EssaiTest {
         reglages.conf = Configs.lire(conf)
         val normale = Applis.SERVICES_GOOGLE
         val parLeVpn = setOf("VPN")
-        fun connecter() {
-            Vpn.connecter(hote)
-            Thread.sleep(500)
-            // Le faux AirVPN est lui-même sur le réseau local : avec cet accès, il ne peut pas confirmer l'IP.
-            attendre("connexion") {
-                Vpn.etat.value.run { connecte && occupe == null && (ip != null || reglages.reseauLocal) }
-            }
-        }
         /** Dans la page de l'app. Le changement s'applique quand on la quitte. */
         fun basculerCobaye(photo: String, attendu: String) {
             ouvrirApp()
@@ -464,11 +477,50 @@ class EssaiTest {
 
         reglerAndroid(BLOCAGE, true)
         attendre("à nouveau coupée", 10) { sorties(cobaye).isEmpty() }
-        reglerAndroid(PERMANENT, false)
-        attendre("Android ferme le tunnel", 5) { !Vpn.etat.value.connecte }
-        Thread.sleep(3000)
-        assertFalse("Tunnel ne le rouvre pas : ${Vpn.etat.value}", Vpn.etat.value.connecte)
+        fun retirerPermanent() {
+            rendreSourde()
+            reglerAndroid(PERMANENT, false)
+            attendre("Android ferme le tunnel", 5) { !Vpn.etat.value.connecte }
+            Thread.sleep(3000)
+            assertFalse("Tunnel ne le rouvre pas : ${Vpn.etat.value}", Vpn.etat.value.connecte)
+        }
+        retirerPermanent()
+        reglages.coupees = emptySet()
+        reglerAndroid(PERMANENT, true)
+        connecter()
+        retirerPermanent()
         reglages.majAuto = true
+    }
+
+    /** Un autre VPN prend la place : Tunnel doit dire qu'il ne protège plus, et ne pas la reprendre tout seul. */
+    @Test
+    fun autreVpn() {
+        for (paquet in listOf(app.packageName, cobaye))
+            telephone.executeShellCommand("appops set $paquet ACTIVATE_VPN allow")
+        val reglages = Reglages(app)
+        reglages.majAuto = false
+        reglages.conf = Configs.lire(conf)
+        repeat(5) { connecter() } // changer de serveur ferme aussi un VPN, mais le nôtre est déjà rouvert
+        Thread.sleep(3000)
+        ouvrirApp()
+        voir("Protégé")
+        try {
+            for (sourde in listOf(false, true)) {
+                if (sourde) rendreSourde()
+                telephone.executeShellCommand("su 0 am start-service -n $cobaye/${AutreVpn::class.java.name}")
+                attendre("Tunnel se voit fermé (bibliothèque sourde : $sourde)", 10) { !Vpn.etat.value.connecte }
+                voir("Non protégé")
+                photo("8-autre-vpn")
+                assertEquals("l'autre VPN reste ouvert", emptySet<String>(), sorties(Applis.SERVICES_GOOGLE))
+                assertFalse("Tunnel ne reprend pas la place : ${Vpn.etat.value}", Vpn.etat.value.connecte)
+                connecter()
+                assertEquals("sauf si on le demande", setOf("VPN"), sorties(Applis.SERVICES_GOOGLE))
+            }
+        } finally {
+            VpnService.prepare(app) // reprend la place, ce qui ferme l'autre VPN
+            telephone.executeShellCommand("appops set $cobaye ACTIVATE_VPN default")
+            reglages.majAuto = true
+        }
     }
 
     /** Lancé à part par outils/essai_android.sh, juste avant de redémarrer le téléphone. */

@@ -92,6 +92,17 @@ object Vpn : Tunnel {
                 }
             })
         }
+        // De même, il prévient quand un VPN se ferme : le nôtre, peut-être.
+        runCatching {
+            val demande = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            val ecoute = object : ConnectivityManager.NetworkCallback() {
+                override fun onLost(network: Network) {
+                    scope.launch { verrou.withLock { constater() } }
+                }
+            }
+            context.getSystemService(ConnectivityManager::class.java).registerNetworkCallback(demande.build(), ecoute)
+        }
         // Rien quand l'écran est éteint. Et ces petites attentes ne réveillent jamais le téléphone.
         val ecran = context.getSystemService(PowerManager::class.java)
         scope.launch {
@@ -99,7 +110,7 @@ object Vpn : Tunnel {
             while (true) {
                 delay(30_000)
                 if (!ecran.isInteractive) continue
-                if (reglages.coupees.isNotEmpty()) ajusterBlocage()
+                ajusterBlocage()
                 if (SystemClock.elapsedRealtime() - derniere < VEILLE) continue
                 derniere = SystemClock.elapsedRealtime()
                 if (reglages.veille && etat.value.connecte && etat.value.occupe == null) {
@@ -129,11 +140,11 @@ object Vpn : Tunnel {
             ) return
             ouvrir(meilleur).join()
             verification?.join()
-            if (!etat.value.verifie) return // déconnecté entre-temps
             if (etat.value.ip != null) {
                 pays = AirVpn.pays(app).first
                 pings = Pings.actualiser(app, pays)
             }
+            if (!etat.value.verifie) return // déconnecté entre-temps
         }
     }
 
@@ -249,15 +260,26 @@ object Vpn : Tunnel {
     /** Quand les applis choisies ou le blocage d'Android ont pu changer. Ne rouvre le tunnel que s'il le faut. */
     fun ajusterBlocage() = scope.launch {
         verrou.withLock {
+            constater()
             val e = interne.value
-            if (!e.connecte || e.serveur == null) return@withLock
-            reglages.blocage = blocage()
-            interne.update { it.copy(blocage = reglages.blocage) }
-            if (aEcarter() == e.coupees) return@withLock
-            if (permanent()) etablir(e.serveur, "Mise à jour des applis coupées…")
-            // Plus permanent : Android vient de fermer le VPN, et la bibliothèque ne l'apprend pas toujours.
-            else runCatching { moteur.setState(this@Vpn, Tunnel.State.DOWN, null) }
+            if (e.connecte && e.serveur != null && aEcarter() != e.coupees)
+                etablir(e.serveur, "Mise à jour des applis coupées…")
         }
+    }
+
+    /**
+     * Relit ce qu'Android a pu changer : son blocage, et notre VPN, qu'il ferme si un autre prend la place ou si
+     * « VPN permanent » est retiré. La bibliothèque ne l'apprend pas toujours : on ferme alors de notre côté.
+     * À appeler sous le verrou, donc jamais pendant une ouverture.
+     */
+    private fun constater() {
+        if (!interne.value.connecte) return
+        reglages.blocage = blocage()
+        interne.update { it.copy(blocage = reglages.blocage) }
+        // Cet appel ne change rien, mais Android ne l'accepte que si notre VPN est ouvert. Surtout pas
+        // prepare(), qui reprendrait la place à l'autre VPN.
+        val ouvert = runCatching { VpnService().setUnderlyingNetworks(null) }.getOrDefault(true)
+        if (!ouvert) runCatching { moteur.setState(this, Tunnel.State.DOWN, null) }
     }
 
     fun deconnecter() = scope.launch {
