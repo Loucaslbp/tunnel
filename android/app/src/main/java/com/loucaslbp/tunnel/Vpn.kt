@@ -140,11 +140,11 @@ object Vpn : Tunnel {
             ) return
             ouvrir(meilleur).join()
             verification?.join()
-            if (!etat.value.verifie) return // déconnecté entre-temps
             if (etat.value.ip != null) {
                 pays = AirVpn.pays(app).first
                 pings = Pings.actualiser(app, pays)
             }
+            if (!etat.value.verifie) return // déconnecté entre-temps
         }
     }
 
