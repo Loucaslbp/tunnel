@@ -402,7 +402,10 @@ class EssaiTest {
         fun connecter() {
             Vpn.connecter(hote)
             Thread.sleep(500)
-            attendre("connexion") { Vpn.etat.value.run { ip != null && occupe == null } }
+            // Le faux AirVPN est lui-même sur le réseau local : avec cet accès, il ne peut pas confirmer l'IP.
+            attendre("connexion") {
+                Vpn.etat.value.run { connecte && occupe == null && (ip != null || reglages.reseauLocal) }
+            }
         }
         /** Dans la page de l'app. Le changement s'applique quand on la quitte. */
         fun basculerCobaye(photo: String, attendu: String) {
