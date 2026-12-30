@@ -168,9 +168,13 @@ guetter autre-vpn "$autre" 10.128.0.1
 guetter tunnel-direct "$tunnel" 10.0.2.2 # lui seul a le droit de sortir avant l'ouverture
 attendre_reponse autre-vpn
 sleep 10
-echo "  DNS d'une appli coupée : $(adb shell su "$coupee" ping -c 1 -W 1 github.com 2>&1 | head -1)"
+# Seul le DNS du VPN connaît le premier nom, et seul un DNS en direct donne la vraie adresse du second.
+for nom in essai.exemple github.com; do
+    echo "  DNS d'une appli coupée, $nom : $(adb shell su "$coupee" ping -c 1 -W 1 $nom 2>&1 | head -1)"
+done
 assez coupee-direct coupee-vpn autre-direct autre-vpn tunnel-direct
-adb logcat -d -v uptime -s WireGuard/GoBackend | grep Bringing | tee "$tmp/ouvertures"
+ouvertures() { adb logcat -d -v monotonic -s WireGuard/GoBackend | grep Bringing || true; }
+ouvertures | tee "$tmp/ouvertures"
 [ -s "$tmp/autre-vpn" ] || rater "le tunnel ne s'est pas ouvert tout seul"
 [ ! -s "$tmp/autre-direct" ] || rater "une appli est sortie en direct"
 [ ! -s "$tmp/coupee-direct" ] && [ ! -s "$tmp/coupee-vpn" ] || rater "l'appli coupée a eu Internet"
@@ -197,7 +201,7 @@ toucher '"Block connections without VPN"'
 attendre_reponse retour
 sleep 10
 assez fuite retour
-adb logcat -d -v uptime -s WireGuard/GoBackend | grep Bringing | tail -2
+ouvertures | tail -2
 [ -s "$tmp/retour" ] || rater "l'appli n'est pas revenue dans le VPN"
 fuite=$(awk 'NR == 1 {debut = $1} END {print int(($1 - debut) * 1000)}' "$tmp/fuite")
 [ "$fuite" -lt 3000 ] || rater "sortie en direct pendant $fuite ms"
