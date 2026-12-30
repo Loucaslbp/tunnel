@@ -80,7 +80,8 @@ object Configs {
 
     fun lire(texte: String): Config {
         val config = decoder(texte)
-        if (!estAirVpn(config)) throw Erreur("Cette config ne vient pas d'AirVPN.")
+        if (!estAirVpn(config))
+            throw Erreur("Cette config ne vient pas d'AirVPN. Celle de ta box s'ajoute dans Réglages, Ma maison.")
         return config
     }
 

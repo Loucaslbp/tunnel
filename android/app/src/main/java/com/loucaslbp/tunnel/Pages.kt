@@ -310,7 +310,7 @@ fun PageMaison(
         item("box") {
             if (box == null) Carte("Ajouter ma box", CHEMIN_BOX) {
                 Button(scanner) { Text("Scanner le QR code") }
-                TextButton(fichier) { Text("Choisir un fichier") }
+                TextButton(fichier) { Text("Fichier") }
             } else CarteBox(box, etat, parLaBox) { oublie = true }
         }
     }
