@@ -6,7 +6,9 @@ Où sont les secrets :
 - les clés WireGuard sont dans le trousseau chiffré du système (GNOME Keyring, KWallet) ;
 - pendant la connexion, NetworkManager les garde en mémoire vive, jamais sur le disque.
 """
+import asyncio
 import base64
+import fcntl
 import gzip
 import hashlib
 import ipaddress
@@ -14,8 +16,10 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -243,7 +247,7 @@ def ecrire_prive(chemin, texte):
 def charger_etat():
     """Réglages sans aucun secret : noms des appareils, favoris, dernier serveur."""
     etat = {"appareils": [], "pc": None, "favoris": [], "serveur": None, "maj_auto": True,
-            "coupe_circuit": False, "perso": [], "tri": "conseil", "compte": False}
+            "coupe_circuit": False, "perso": [], "tri": "conseil", "compte": False, "dehors": False}
     chemin = CONFIG / "tunnel.json"
     try:
         etat.update(json.loads(chemin.read_text(encoding="utf-8")))
@@ -685,6 +689,14 @@ class Reseau:
                             if r.get_prefix() == 0]
         return min(sorties)[1] if sorties else None
 
+    def dns(self, interface):
+        """Les serveurs DNS donnés par ce réseau, même quand le VPN impose les siens."""
+        d = self.client.get_device_by_iface(interface)
+        ip4, ip6 = (d.get_ip4_config(), d.get_ip6_config()) if d else (None, None)
+        # NetworkManager peut écrire « 1.1.1.1#nom » ou « dns+tls://1.1.1.1 ».
+        trouves = re.findall(r"\d+(?:\.\d+){3}", " ".join(ip4.get_nameservers() if ip4 else []))
+        return [ipaddress.ip_address(s) for s in trouves + (ip6.get_nameservers() if ip6 else [])]
+
     def adresse(self):
         """Notre adresse dans le tunnel d'AirVPN, ou None."""
         for d in self.client.get_devices():
@@ -944,6 +956,323 @@ class Reseau:
                 pass
             time.sleep(0.25)
         return False
+
+
+# ================================================================ Fenêtre hors du VPN
+
+# « tunnel-vpn --dehors » ouvre un navigateur à part et lui tient un petit relais SOCKS5. Les prises
+# du relais sont liées à la carte réseau : comme le ping, elles sortent à côté du tunnel et de la
+# garde. Tout ce qui ne passe pas par le relais garde son chemin habituel.
+
+DEHORS = lanceur.MAJ.parent / "dehors"  # un profil de navigateur à part, gardé d'une fois sur l'autre
+NAVIGATEURS = (("chromium", r"brave|chrom|vivaldi|microsoft[-.]edge"),
+               ("firefox", r"firefox|librewolf|\bzen\b|cachy|floorp|waterfox"))
+ORANGE = "198,70,0"  # la couleur de cette fenêtre, pour ne pas la confondre avec les autres
+PORT_DNS = 53
+A, AAAA = 1, 28  # les deux questions DNS : adresse IPv4, adresse IPv6
+
+ACCUEIL = """<!doctype html><html lang="fr"><meta charset="utf-8"><title>Hors du VPN</title>
+<meta name="color-scheme" content="light dark"><style>
+body { font: 17px/1.5 system-ui, sans-serif; margin: 0 }
+header { background: rgb(%s); color: #fff; padding: 28px 24px; text-align: center }
+h1 { margin: 0 0 6px; font-size: 32px } p { margin: 0 }
+main { max-width: 540px; margin: 36px auto; padding: 0 24px; display: grid; gap: 24px }
+form { display: flex; gap: 8px } input { flex: 1; min-width: 0 }
+input, button { font: inherit; padding: 10px 14px; border: 1px solid #888; border-radius: 10px }
+</style>
+<header><h1>Hors du VPN</h1><p>Dans cette fenêtre, les sites voient ta vraie adresse.</p></header>
+<main><form><input autofocus required pattern="\\S+\\.\\S+" title="Une adresse, comme mabanque.fr"
+placeholder="Adresse du site, comme mabanque.fr"><button>Ouvrir</button></form>
+<p>Le reste de ton PC ne change pas. Ferme cette fenêtre quand tu as fini.</p>
+<p>Wi-Fi d'hôtel ou de train : <a href="http://neverssl.com">affiche sa page de connexion</a>.</p>
+</main><script>
+document.forms[0].onsubmit = e => {
+  e.preventDefault()
+  const a = e.target[0].value.trim()
+  location = /^https?:/i.test(a) ? a : "https://" + a
+}
+</script>
+""" % ORANGE
+
+STYLE_FIREFOX = """#navigator-toolbox, #nav-bar { background: rgb(%s) !important }
+#nav-bar::before { content: "Hors du VPN"; align-self: center; padding: 0 12px; color: #fff }
+""" % ORANGE
+
+
+def trouver_navigateur():
+    """Le navigateur par défaut s'il convient, sinon le premier trouvé : (sa fiche, sa famille)."""
+    web = "x-scheme-handler/https"
+    for fiche in (Gio.AppInfo.get_default_for_type(web, False), *Gio.AppInfo.get_all_for_type(web)):
+        for famille, noms in NAVIGATEURS:
+            if fiche and re.search(noms, fiche.get_id().lower()):
+                return fiche, famille
+    raise Erreur("Aucun navigateur compatible trouvé. Installe Brave, Chromium ou Firefox.")
+
+
+def preparer_navigateur(ligne, famille, profil, port):
+    """Prépare le profil et renvoie la commande qui l'ouvre à travers le relais.
+
+    ligne est la commande du fichier .desktop, avec ses « %u » à retirer.
+    """
+    accueil = profil / "accueil.html"
+    accueil.write_text(ACCUEIL, encoding="utf-8")
+    commande = [m for m in shlex.split(ligne) if not re.fullmatch(r"%\w|@@u?", m)]
+    if Path(commande[0]).name == "flatpak":
+        commande.insert(commande.index("run") + 1, f"--filesystem={profil}")
+    if famille == "chromium":
+        return [*commande, f"--user-data-dir={profil}", f"--proxy-server=socks5://127.0.0.1:{port}",
+                # Les appels vidéo passent en TCP par le relais, ou pas du tout.
+                "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+                "--no-first-run", "--no-default-browser-check", "--disable-background-mode",
+                f"--install-autogenerated-theme={ORANGE}", "--window-name=Hors du VPN",
+                "--new-window", accueil.as_uri()]
+    reglages = {
+        "network.proxy.type": 1, "network.proxy.socks": "127.0.0.1",
+        "network.proxy.socks_port": int(port), "network.proxy.socks_version": 5,
+        "network.proxy.socks5_remote_dns": True, "network.proxy.failover_direct": False,
+        "network.trr.mode": 5,  # pas de DNS chiffré : le relais s'occupe des noms
+        "media.peerconnection.ice.proxy_only": True,
+        "browser.startup.homepage": accueil.as_uri(), "browser.aboutwelcome.enabled": False,
+        "browser.shell.checkDefaultBrowser": False, "datareporting.policy.dataSubmissionEnabled": False,
+        "toolkit.legacyUserProfileCustomizations.stylesheets": True}  # pour userChrome.css
+    (profil / "user.js").write_text("".join(
+        f"user_pref({json.dumps(nom)}, {json.dumps(v)});\n" for nom, v in reglages.items()))
+    (profil / "chrome").mkdir(exist_ok=True)
+    (profil / "chrome/userChrome.css").write_text(STYLE_FIREFOX, encoding="utf-8")
+    return [*commande, "--profile", str(profil), "--new-window", accueil.as_uri()]
+
+
+def prise_directe(ip, genre, interface):
+    """Une prise liée à cette interface : les routes du VPN et de la garde ne la concernent pas."""
+    prise = socket.socket(socket.AF_INET if ip.version == 4 else socket.AF_INET6, genre)
+    prise.setblocking(False)
+    prise.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode())
+    return prise
+
+
+async def joindre(ip, port, interface):
+    prise = prise_directe(ip, socket.SOCK_STREAM, interface)
+    try:
+        await asyncio.get_running_loop().sock_connect(prise, (str(ip), port))
+        return await asyncio.open_connection(sock=prise)
+    except BaseException:
+        prise.close()
+        raise
+
+
+def question_dns(nom, genre):
+    parties = [p.encode("ascii") for p in nom.removesuffix(".").split(".")]
+    if len(nom) > 254 or not all(0 < len(p) < 64 for p in parties):
+        raise ValueError("nom de site invalide")
+    return (secrets.token_bytes(2) + bytes([1, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+            + b"".join(bytes([len(p)]) + p for p in parties) + bytes([0, 0, genre, 0, 1]))
+
+
+def lire_dns(question, reponse):
+    """Les adresses de la réponse, ou None si elle est coupée, donc à redemander en TCP.
+
+    ValueError si elle est illisible ou répond à autre chose, OSError si le serveur refuse.
+    """
+    i = len(question)
+    try:
+        etat, _, nombre = struct.unpack_from("!HHH", reponse, 2)
+        if (reponse[:2] != question[:2] or not etat & 0x8000
+                or reponse[12:i].lower() != question[12:].lower()):
+            raise ValueError("réponse à une autre question")
+        if etat & 0x0200:
+            return None
+        if etat & 15 not in (0, 3):  # 3 : ce nom n'existe pas
+            raise OSError(f"erreur DNS {etat & 15}")
+        adresses = []
+        for _ in range(nombre):
+            while 0 < reponse[i] < 0xC0:  # le nom, morceau par morceau, fini par 0 ou par un renvoi
+                i += 1 + reponse[i]
+            i += 2 if reponse[i] else 1
+            genre, _, _, taille = struct.unpack_from("!HHIH", reponse, i)
+            i += 10 + taille
+            if genre == question[-3]:  # les autres sont des alias, déjà suivis par le serveur
+                adresses.append(ipaddress.ip_address(reponse[i - taille:i]))
+        return adresses
+    except (IndexError, struct.error):
+        raise ValueError("réponse DNS illisible") from None
+
+
+async def interroger(question, serveur, interface):
+    """Pose la question en UDP, puis en TCP si la réponse est trop longue pour un seul paquet."""
+    boucle = asyncio.get_running_loop()
+    with prise_directe(serveur, socket.SOCK_DGRAM, interface) as prise:
+        await boucle.sock_connect(prise, (str(serveur), PORT_DNS))
+        await boucle.sock_sendall(prise, question)
+        while True:
+            try:
+                adresses = lire_dns(question, await boucle.sock_recv(prise, 65535))
+                break
+            except ValueError:
+                pass  # un paquet de travers : le bon peut encore arriver
+    if adresses is None:
+        lecteur, ecrivain = await joindre(serveur, PORT_DNS, interface)
+        try:
+            ecrivain.write(len(question).to_bytes(2) + question)
+            taille = int.from_bytes(await lecteur.readexactly(2))
+            adresses = lire_dns(question, await lecteur.readexactly(taille))
+        finally:
+            ecrivain.close()
+    return adresses or []
+
+
+async def resoudre(nom, genre, interface, serveurs):
+    """Demande les adresses d'un site aux DNS de la carte réseau, jamais à ceux du système."""
+    question = question_dns(nom, genre)
+    for serveur in serveurs * 2:  # un paquet UDP peut se perdre
+        try:
+            async with asyncio.timeout(2):
+                return await interroger(question, serveur, interface)
+        except (OSError, EOFError, ValueError):
+            pass
+    raise OSError("aucun serveur DNS ne répond")
+
+
+def du_meme_compte(client, relais):
+    """Cette connexion locale vient-elle d'un programme de l'utilisateur ? Le noyau le sait."""
+    def hexa(adresse):
+        ip, port = adresse
+        return f"{int.from_bytes(socket.inet_aton(ip), sys.byteorder):08X}:{port:04X}"
+    bouts = [hexa(client), hexa(relais)]
+    with open("/proc/net/tcp", encoding="ascii") as f:
+        return any(c[1:3] == bouts and int(c[7]) == os.getuid() for c in map(str.split, f))
+
+
+async def lire_demande(lecteur, ecrivain):
+    """Le début d'un échange SOCKS5 (RFC 1928) : le site et le port à joindre."""
+    version, nombre = await lecteur.readexactly(2)
+    if version != 5 or 0 not in await lecteur.readexactly(nombre):  # 0 : sans mot de passe
+        raise ValueError("ce n'est pas du SOCKS5 sans mot de passe")
+    ecrivain.write(b"\5\0")
+    version, commande, _, genre = await lecteur.readexactly(4)
+    if (version, commande) != (5, 1) or genre not in (1, 3, 4):
+        raise ValueError("demande SOCKS inconnue")
+    if genre == 3:
+        hote = (await lecteur.readexactly((await lecteur.readexactly(1))[0])).decode("ascii")
+    else:  # une adresse IPv4 (4 octets) ou IPv6 (16)
+        hote = str(ipaddress.ip_address(await lecteur.readexactly(4 * genre)))
+    return hote, int.from_bytes(await lecteur.readexactly(2))
+
+
+async def copier(lecteur, ecrivain):
+    """Recopie jusqu'à ce qu'un côté se ferme. EOFError arrête alors les deux sens."""
+    while octets := await lecteur.read(65536):
+        ecrivain.write(octets)
+        await ecrivain.drain()
+    raise EOFError
+
+
+class Relais:
+    """Relais SOCKS5 réservé à l'utilisateur, qui joint les sites hors du VPN."""
+
+    def __init__(self, reseau):
+        self.reseau = reseau
+
+    async def adresses(self, hote, interface):
+        """Les adresses d'un site, une par une : IPv6 n'est demandé que si IPv4 ne donne rien."""
+        try:
+            yield ipaddress.ip_address(hote)
+        except ValueError:
+            for genre in (A, AAAA):
+                for ip in await resoudre(hote, genre, interface, self.reseau.dns(interface)):
+                    yield ip
+
+    async def ouvrir(self, hote, port):
+        while GLib.MainContext.default().iteration(False):
+            pass  # les nouvelles de NetworkManager : on a pu passer du Wi-Fi au câble
+        interface, erreur = self.reseau.sortie(), None
+        if interface:
+            async for ip in self.adresses(hote, interface):
+                try:
+                    async with asyncio.timeout(10):
+                        return await joindre(ip, port, interface)
+                except OSError as e:
+                    erreur = e
+        raise erreur or OSError("site introuvable")
+
+    async def accueillir(self, lecteur, ecrivain):
+        """Un client : sa demande, la connexion au site, puis les octets dans les deux sens."""
+        a_fermer = [ecrivain]
+        try:
+            if not du_meme_compte(*map(ecrivain.get_extra_info, ("peername", "sockname"))):
+                return
+            async with asyncio.timeout(10):
+                site = await lire_demande(lecteur, ecrivain)
+            try:
+                depuis, vers = await self.ouvrir(*site)
+            except (OSError, ValueError):
+                return ecrivain.write(b"\5\4\0\1" + bytes(6))  # « site injoignable »
+            a_fermer.append(vers)
+            # Le navigateur ne voit pas les pannes de l'autre côté du relais : le noyau les guette.
+            prise = vers.get_extra_info("socket")
+            prise.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            prise.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 45)
+            ecrivain.write(b"\5\0\0\1" + bytes(6))
+            await asyncio.gather(copier(lecteur, vers), copier(depuis, ecrivain))
+        except (OSError, EOFError, ValueError):
+            pass
+        finally:
+            for e in a_fermer:
+                e.close()
+
+
+def profil_ouvert(profil):
+    """Un navigateur tourne-t-il avec ce profil ? Il a pu se relancer après une mise à jour."""
+    for f in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            if str(profil).encode() in f.read_bytes():
+                return True
+        except OSError:
+            pass
+    return False
+
+
+async def tenir_fenetre(ligne, famille, profil, etat):
+    """Tient le relais tant que la fenêtre est ouverte."""
+    serveur = await asyncio.start_server(Relais(Reseau(lambda: None)).accueillir, "127.0.0.1", 0)
+    port = str(serveur.sockets[0].getsockname()[1])
+    navigateur = await asyncio.create_subprocess_exec(
+        *preparer_navigateur(ligne, famille, profil, port), stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    etat.write_text(port)
+    lanceur.demarrage_ok()
+    await navigateur.wait()
+    while profil_ouvert(profil):
+        await asyncio.sleep(1)
+
+
+def dehors():
+    """Ouvre la fenêtre, et ne rend la main qu'une fois qu'elle est fermée."""
+    try:
+        fiche, famille = trouver_navigateur()
+        profil = DEHORS / fiche.get_id().removesuffix(".desktop")
+        DEHORS.mkdir(parents=True, exist_ok=True, mode=0o700)
+        profil.mkdir(exist_ok=True)
+        etat = profil / "relais"  # verrouillé tant que la fenêtre est ouverte, contient le port
+        with open(etat, "a", encoding="ascii") as verrou:
+            while True:
+                try:
+                    fcntl.flock(verrou, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    port = etat.read_text()
+                if port:  # déjà ouverte : le navigateur montre une autre fenêtre, par le même relais
+                    subprocess.Popen(preparer_navigateur(fiche.get_commandline(), famille, profil, port),
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+                    return 0
+                time.sleep(0.1)
+            etat.write_text("")
+            asyncio.run(tenir_fenetre(fiche.get_commandline(), famille, profil, etat))
+            etat.write_text("")
+        return 0
+    except Exception as e:  # noqa: BLE001 - une fenêtre en panne ne doit pas écarter la version
+        print(e if isinstance(e, Erreur) else f"Erreur inattendue : {e}")
+        return 1
 
 
 # ================================================================ Interface
@@ -1225,8 +1554,11 @@ class Fenetre(Adw.ApplicationWindow):
         self.detail = Gtk.Label(css_classes=["dim-label"], **centre)
         self.gros = Gtk.Button(halign=Gtk.Align.CENTER, css_classes=["pill"], margin_top=8)
         self.gros.connect("clicked", lambda *_: self.basculer())
+        self.sortir = Gtk.Button(label="Ouvrir une fenêtre hors du VPN", halign=Gtk.Align.CENTER,
+                                 css_classes=["flat"])
+        self.sortir.connect("clicked", lambda *_: self.ouvrir_dehors())
         haut = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_bottom=8)
-        for w in (self.icone, self.titre, self.detail, self.gros):
+        for w in (self.icone, self.titre, self.detail, self.gros, self.sortir):
             haut.append(w)
         self.cherche = Gtk.SearchEntry(placeholder_text="Chercher un pays ou une ville",
                                        hexpand=True)
@@ -1432,6 +1764,7 @@ class Fenetre(Adw.ApplicationWindow):
         self.detail.set_label(detail)
         self.gros.set_label(texte)
         self.gros.set_css_classes([c for c in ("pill", style) if c])
+        self.sortir.set_visible(self.reseau_occupe())
 
     def basculer(self):
         if self.reseau_occupe():
@@ -1472,6 +1805,25 @@ class Fenetre(Adw.ApplicationWindow):
             except Erreur as e:
                 self.action_finie(str(e))
         en_fond(lambda: Trousseau.lire(pc["id"]), cle_lue)
+
+    def ouvrir_dehors(self):
+        """Une fenêtre de navigateur à côté du VPN, tenue par un autre processus : elle survit à l'app."""
+        def attendre():
+            r = subprocess.run([sys.executable, "-I", str(lanceur.ICI / "lanceur.py"), "--dehors"],
+                               stdout=subprocess.PIPE, text=True, start_new_session=True)
+            if r.returncode:
+                raise Erreur(r.stdout.strip())
+
+        def ouvrir():
+            self.etat["dehors"] = True
+            self.sauver()
+            self.dire("Ton navigateur s'ouvre, hors du VPN…")
+            en_fond(attendre, lambda _r, err: self.alerte("Fenêtre non ouverte", err) if err else None)
+        if self.etat["dehors"]:
+            return ouvrir()
+        self.demander("Une fenêtre hors du VPN", "Pour les sites qui refusent les VPN : banque, vidéo, "
+                      "administration, Wi-Fi d'hôtel. Dans cette fenêtre, ils voient ta vraie adresse. "
+                      "Le reste du PC ne change pas.", "Ouvrir", ouvrir)
 
     def occuper(self, texte):
         self.occupe, self.ip, self.ip_a = texte, None, 0
@@ -2257,6 +2609,8 @@ class Appli(Adw.Application):
 def lancer():
     GLib.set_prgname(APP_ID)
     GLib.set_application_name("Tunnel")
+    if "--dehors" in sys.argv[1:]:
+        return dehors()
     mode = next((m for m in ("allumage", "veille") if f"--{m}" in sys.argv[1:]), None)
     appli = Appli(mode)
     if mode == "veille":
