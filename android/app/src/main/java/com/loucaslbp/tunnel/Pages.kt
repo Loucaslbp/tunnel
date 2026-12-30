@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,6 +35,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -63,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -97,6 +101,17 @@ private fun Page(titre: String, fermer: () -> Unit, contenu: LazyListScope.() ->
             )
         }
     ) { marges -> LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = marges, content = contenu) }
+}
+
+@Composable
+private fun Carte(titre: String, texte: String, boutons: @Composable () -> Unit) {
+    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
+            Text(titre, style = MaterialTheme.typography.titleMedium)
+            Text(texte, style = MaterialTheme.typography.bodyMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { boutons() }
+        }
+    }
 }
 
 /** Couper Internet à des applis. Chaque choix s'applique tout de suite, tunnel ouvert. */
@@ -193,15 +208,9 @@ private fun CarteApplis(
         else -> choisis to "C'est immédiat, et ça tient tant que Tunnel est connecté. Pour qu'il le soit " +
             "toujours, touche la roue à côté de Tunnel, puis active « VPN permanent »."
     }
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
-            Text(titre, style = MaterialTheme.typography.titleMedium)
-            Text(texte, style = MaterialTheme.typography.bodyMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (etat.connecte && (blocage || !permanent)) Button(onClick = regler) { Text("Réglages VPN") }
-                TextButton(onClick = expliquer) { Text("Bon à savoir") }
-            }
-        }
+    Carte(titre, texte) {
+        if (etat.connecte && (blocage || !permanent)) Button(onClick = regler) { Text("Réglages VPN") }
+        TextButton(onClick = expliquer) { Text("Bon à savoir") }
     }
 }
 
@@ -217,6 +226,112 @@ private fun LigneAppli(a: AppliTel, couper: Boolean, detail: String?, basculer: 
         leadingContent = { Box(Modifier.size(40.dp)) { icone?.let { Image(it, null, Modifier.fillMaxSize()) } } },
         trailingContent = { Switch(couper, null) },
         modifier = Modifier.toggleable(couper, role = Role.Switch, onValueChange = basculer)
+    )
+}
+
+/** Joindre en direct les appareils du réseau local : jamais, chez soi ou partout. */
+@Composable
+fun PageLocal(reglages: Reglages, etat: Etat, fermer: () -> Unit) {
+    val contexte = LocalContext.current
+    val lieu by Vpn.lieu.collectAsStateWithLifecycle()
+    var acces by remember { mutableStateOf(reglages.acces) }
+    var maisons by remember { mutableStateOf(reglages.maisons) }
+    var aRenommer by rememberSaveable { mutableStateOf<String?>(null) }
+    val blocage = reglageAndroid(etat, Vpn::blocage)
+
+    fun retenir(choix: Map<String, String>) {
+        maisons = choix
+        reglages.maisons = choix
+        Vpn.constater()
+    }
+
+    Page("Accès au réseau local", fermer) {
+        item("but") {
+            Text(
+                "Pour joindre en direct ton NAS ou ta domotique, sans couper le VPN. Le reste passe toujours par lui.",
+                Modifier.padding(16.dp)
+            )
+        }
+        if (blocage) item("blocage") {
+            Carte(
+                "Sans effet pour l'instant",
+                "« Bloquer les connexions sans VPN » est activé dans Android, et il bloque aussi cet accès."
+            ) { Button({ ouvrir(contexte, Intent(Settings.ACTION_VPN_SETTINGS)) }) { Text("Réglages VPN") } }
+        }
+        items(Acces.entries) { a ->
+            ListItem(
+                headlineContent = { Text(a.titre) }, supportingContent = { Text(a.detail) },
+                leadingContent = { RadioButton(a == acces, null) },
+                modifier = Modifier.selectable(a == acces, role = Role.RadioButton) {
+                    acces = a
+                    reglages.acces = a
+                    Vpn.constater()
+                }
+            )
+        }
+        if (acces == Acces.CHEZ_MOI) {
+            item("ici") {
+                CarteLieu(lieu, maisons, etat) { cle ->
+                    val noms = listOf("Maison") + (2..maisons.size + 1).map { "Maison $it" }
+                    retenir(maisons + (cle to noms.first { it !in maisons.values }))
+                }
+            }
+            items(maisons.toList(), key = { it.first }) { (cle, nom) ->
+                ListItem(
+                    headlineContent = { Text(nom) },
+                    supportingContent = {
+                        val risque = "Sans IPv6, une autre box du même modèle serait prise pour elle. "
+                        Text((if (Lieu.incertain(cle)) risque else "") + "Touche pour renommer.")
+                    },
+                    trailingContent = {
+                        TextButton(
+                            { retenir(maisons - cle) }, Modifier.semantics { contentDescription = "Oublier $nom" }
+                        ) { Text("Oublier") }
+                    },
+                    modifier = Modifier.clickable { aRenommer = cle }
+                )
+            }
+        }
+    }
+    aRenommer?.let { cle ->
+        DemandeNom(maisons[cle].orEmpty(), { aRenommer = null }) { retenir(maisons + (cle to it)) }
+    }
+}
+
+/** Où on est, et si l'accès y est ouvert. */
+@Composable
+private fun CarteLieu(lieu: Lieu?, maisons: Map<String, String>, etat: Etat, retenir: (String) -> Unit) {
+    val cle = lieu?.cle
+    val ouvert = when {
+        !etat.connecte -> ""
+        etat.local -> ", accès ouvert"
+        else -> ", accès fermé"
+    }
+    val (titre, texte) = when {
+        lieu?.box == null && lieu?.adresses == null -> "Pas de Wi-Fi ni de câble$ouvert" to
+            "Le réseau mobile et les partages de connexion ne comptent jamais comme chez toi."
+        cle == null -> "Un instant…" to "Tunnel regarde sur quel réseau tu es."
+        cle in maisons -> "Tu es chez toi$ouvert" to "Réseau reconnu : ${maisons[cle]}."
+        else -> "Réseau inconnu$ouvert" to
+            "Si tu es chez toi, touche le bouton. Tunnel reconnaîtra ta box les prochaines fois." +
+            if (Lieu.incertain(cle)) " Attention : sans IPv6, une autre du même modèle serait prise pour elle." else ""
+    }
+    val sansTunnel = "\n\nTunnel n'est pas connecté : pour l'instant, tout se joint en direct."
+    Carte(titre, if (etat.connecte) texte else texte + sansTunnel) {
+        if (cle != null && cle !in maisons) Button({ retenir(cle) }) { Text("Je suis chez moi") }
+    }
+}
+
+@Composable
+private fun DemandeNom(actuel: String, fermer: () -> Unit, enregistrer: (String) -> Unit) {
+    var nom by remember { mutableStateOf(actuel) }
+    AlertDialog(
+        onDismissRequest = fermer, title = { Text("Renommer ce réseau") },
+        text = { OutlinedTextField(nom, { nom = it }, singleLine = true, label = { Text("Nom") }) },
+        confirmButton = {
+            TextButton({ fermer(); enregistrer(nom.trim()) }, enabled = nom.isNotBlank()) { Text("Enregistrer") }
+        },
+        dismissButton = { TextButton(fermer) { Text("Annuler") } }
     )
 }
 
