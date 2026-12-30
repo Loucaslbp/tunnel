@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -272,6 +273,52 @@ class Configs(unittest.TestCase):
             with self.assertRaisesRegex(tunnel.Erreur, "systemd"):
                 tunnel.regler_veille(True)
             self.assertEqual(list(tunnel.MINUTEUR.parent.iterdir()), [])
+
+    def test_compte(self):
+        infos = {"result": "ok", "user": {"expiration_days": "1089"}, "sessions": [{
+            "device_name": "nas", "server_name": "Kaveh", "server_location": "Zurich",
+            "server_country_code": "CH", "vpn_ip": "10.1.2.3", "connected_since_unix": 1000,
+            "speed_read": 1_000_000, "speed_write": "125000"}]}
+        appareils = {"devices": [
+            {"name": "nas", "vpn_last_to_date": "1970-01-01 00:00:05"}, {"name": "neuf"},
+            {"name": "pcp", "vpn_last_to_date": "1970-01-01 01:00:00"},
+            {"name": "pixel", "vpn_last_to_unix": 8000, "vpn_last_to_date": "n'importe quoi"}]}
+        c = tunnel.resumer_compte(infos, appareils, 10_000)
+        self.assertEqual(c["jours"], 1089)
+        self.assertEqual([(a["nom"], a["serveur"], a["age"]) for a in c["appareils"]],
+                         [("nas", "Kaveh", 9000), ("pixel", None, 2000), ("pcp", None, 6400),
+                          ("neuf", None, None)])
+        self.assertEqual((c["appareils"][0]["recoit"], c["appareils"][0]["envoie"]), (1, 8))
+        self.assertEqual([tunnel.Fenetre.detail_compte(a) for a in c["appareils"]], [
+            "Suisse, Zurich (Kaveh)\nDepuis 2 h, ↓ 1,0  ↑ 8,0 Mbit/s", "Vu il y a 33 min",
+            "Vu il y a 1 h", "Jamais connecté"])
+        self.assertEqual(tunnel.resumer_compte({}, {}, 0), {"jours": None, "appareils": []})
+        self.assertEqual([tunnel.ecrire_duree(s) for s in (5, 60, 86400, 200000)],
+                         ["moins d'une minute", "1 min", "1 jour", "2 jours"])
+
+        vues = []
+
+        def repondre(req, **_):
+            vues.append(req)
+            if isinstance(self.reponse, Exception):
+                raise self.reponse
+            r = io.BytesIO(json.dumps(self.reponse).encode())
+            r.headers = {}
+            return r
+        with mock.patch.object(tunnel.urllib.request, "urlopen", repondre):
+            self.reponse = {"result": "ok"}
+            tunnel.api_compte("disconnect", "s3cret", device="nas & salon")
+            self.assertEqual(vues[0].get_header("Api-key"), "s3cret")
+            self.assertTrue(vues[0].full_url.endswith("/disconnect/?format=json&device=nas+%26+salon"))
+            for reponse, texte in ((OSError("coupé"), "ne répond pas"), ([1], "ne répond pas"),
+                                   ({}, "illisible"), ({"result": "Too many"}, "demande : Too many"),
+                                   ({"error": "Not authorized"}, "refuse cette clé"),
+                                   (urllib.error.HTTPError("", 403, "", {}, None), "refuse cette clé"),
+                                   (urllib.error.HTTPError("", 500, "", {}, None), "500")):
+                self.reponse = reponse
+                with self.assertRaisesRegex(tunnel.Erreur, texte) as e:
+                    tunnel.api_compte("userinfo", "s3cret")
+                self.assertNotIn("s3cret", str(e.exception))
 
     def test_reponses_compressees(self):
         serre = gzip.compress(b'{"ip": "203.0.113.42"}')

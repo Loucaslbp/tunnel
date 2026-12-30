@@ -13,6 +13,8 @@ app claire, et prépare aussi les configs de tes autres machines (NAS, télépho
 - **Tes propres serveurs** : l'accès à ta maison par ta Freebox, en même temps qu'AirVPN (Linux).
 - **Connexion à l'allumage**, du PC comme du téléphone, si tu l'actives.
 - **Change de serveur s'il sature**, si tu l'actives : vérification toutes les 15 minutes.
+- **Qui utilise ton compte** : les appareils connectés, leur serveur, leur débit, et un bouton pour
+  en déconnecter un à distance.
 - **Tes autres machines** : bloc Docker prêt pour Gluetun, QR code pour le téléphone, fichier
   `.conf`, ou fichier protégé par mot de passe pour un ami.
 - **Se met à jour tout seul** à l'ouverture.
@@ -64,6 +66,10 @@ lui ([détails](https://developer.android.com/developer-verification)).
 utilisateur, télécharge sa config, puis ajoute-la dans l'onglet **Perso**. Par défaut, seul le
 réseau de la maison passe par là. Un réglage permet d'y faire passer tout le trafic.
 
+**Pour voir qui utilise ton compte**, crée une clé API sur
+[AirVPN](https://airvpn.org/apisettings/), active-la, puis colle-la en bas de l'onglet **Appareils**.
+Elle donne accès à ton compte : ne la partage avec personne.
+
 **Avec Rethink sur Android**, qui bloque les applis : Android n'accepte qu'un VPN à la fois, donc
 Tunnel et Rethink ne peuvent pas tourner ensemble. Scanne plutôt le QR code du téléphone dans
 Rethink (**Configure > Proxy > Setup WireGuard**), qui fera les deux.
@@ -91,9 +97,10 @@ AirVPN additionne l'envoi et la réception dans ses chiffres. Tunnel affiche la 
 profites vraiment. Un serveur qui ne répond pas est évité pendant 10 minutes.
 
 **Changer de serveur s'il sature** (menu sur Linux, Réglages sur Android) vérifie ton serveur toutes
-les 15 minutes, même app fermée. Sur Android, rien ne tourne quand l'écran est éteint. Tunnel n'en change que s'il est saturé, en panne ou retiré, et si un
-autre fait au moins deux fois mieux : chaque changement coupe les connexions en cours. Il laisse finir
-les gros téléchargements (plus de 20 Mbit/s), et reste dans le pays si tu en as choisi un à la main.
+les 15 minutes, même app fermée. Sur Android, rien ne tourne quand l'écran est éteint. Tunnel n'en
+change que s'il est saturé, en panne ou retiré, et si un autre fait au moins deux fois mieux : chaque
+changement coupe les connexions en cours. Il laisse finir les gros téléchargements (plus de
+20 Mbit/s), et reste dans le pays si tu en as choisi un à la main.
 
 ## Sécurité
 
@@ -102,8 +109,8 @@ passes bien par eux) et `github.com` (mises à jour). Pas de compte, pas de pist
 à nous. Une fois connecté, seul le ping passe à côté du VPN : trois petits paquets vides par ville,
 vers les serveurs d'AirVPN et personne d'autre.
 
-**Tes clés.** Sur Linux, elles sont dans le trousseau chiffré du système. Pendant la connexion,
-NetworkManager les garde en mémoire vive, jamais sur le disque. Sur Android, elles sont chiffrées
+**Tes clés.** Sur Linux, elles sont dans le trousseau chiffré du système, comme ta clé API si tu en
+ajoutes une. Pendant la connexion, NetworkManager les garde en mémoire vive, jamais sur le disque. Sur Android, elles sont chiffrées
 par Android Keystore et exclues des sauvegardes Google.
 
 **Les fuites.** Tout le trafic passe dans le tunnel, DNS et IPv6 compris. Si le serveur tombe,
