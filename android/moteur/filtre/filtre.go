@@ -1,10 +1,12 @@
 // Package filtre coupe Internet à des applis. Il se place entre l'interface du VPN et WireGuard : les paquets
-// des applis coupées sont jetés avant d'être chiffrés.
+// des applis coupées sont jetés avant d'être chiffrés. Il sait aussi rompre les connexions en cours, quand le
+// tunnel change de serveur.
 package filtre
 
 import (
 	"encoding/binary"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -16,7 +18,7 @@ const (
 	udp      = 17
 	fragment = 44 // numéro de l'en-tête IPv6, qui sert aussi ici pour IPv4
 
-	syn, ack = 2, 16 // drapeaux TCP
+	fin, syn, rst, ack = 1, 2, 4, 16 // drapeaux TCP
 
 	memoire = 1024             // connexions retenues au plus
 	revoir  = 10 * time.Second // en UDP, rien n'annonce qu'un port change de main
@@ -31,6 +33,7 @@ type connexion struct {
 type paquet struct {
 	connexion
 	drapeaux uint8     // en TCP
+	recu     uint32    // en TCP, le prochain octet attendu du serveur
 	suite    connexion // des fragments à venir, s'il y en a
 }
 
@@ -39,6 +42,10 @@ type Filtre struct {
 	// Proprietaire donne l'uid de l'appli à qui est une connexion, ou un nombre négatif s'il est inconnu.
 	Proprietaire func(protocole uint8, source, destination netip.AddrPort) int
 	etat         atomic.Pointer[etat] // nil : rien à filtrer
+
+	verrou     sync.Mutex
+	interieure tun.Device
+	ouvertes   map[connexion]uint32 // connexions TCP, et où elles en sont
 }
 
 type etat struct {
@@ -66,7 +73,42 @@ func (f *Filtre) Couper(uids []int) {
 }
 
 // Devant pose le filtre devant une interface. Une seule à la fois peut être lue.
-func (f *Filtre) Devant(t tun.Device) tun.Device { return filtree{t, f} }
+func (f *Filtre) Devant(t tun.Device) tun.Device {
+	f.verrou.Lock()
+	defer f.verrou.Unlock()
+	f.interieure = t
+	if f.ouvertes == nil {
+		f.ouvertes = map[connexion]uint32{}
+	}
+	return filtree{t, f}
+}
+
+// Rompre ferme les connexions TCP en cours, comme si les serveurs d'en face avaient raccroché. Au bout d'un autre
+// tunnel, elles ne mènent plus à rien. Une appli qui parle s'en aperçoit, mais pas celle qui attend : les
+// notifications Google n'arriveraient plus pendant plusieurs minutes.
+func (f *Filtre) Rompre() {
+	f.verrou.Lock()
+	defer f.verrou.Unlock()
+	for c, recu := range f.ouvertes {
+		f.interieure.Write([][]byte{raccrocher(c, recu)}, 0)
+	}
+	clear(f.ouvertes)
+}
+
+// suivre retient où en est une connexion TCP, de son premier paquet au dernier.
+func (f *Filtre) suivre(p paquet) {
+	f.verrou.Lock()
+	defer f.verrou.Unlock()
+	_, ouverte := f.ouvertes[p.connexion]
+	if p.drapeaux&(fin|rst) != 0 {
+		delete(f.ouvertes, p.connexion)
+	} else if ouverte || p.drapeaux&syn != 0 {
+		if !ouverte && len(f.ouvertes) >= memoire {
+			clear(f.ouvertes)
+		}
+		f.ouvertes[p.connexion] = p.recu
+	}
+}
 
 type filtree struct {
 	tun.Device
@@ -75,21 +117,26 @@ type filtree struct {
 
 func (t filtree) Read(paquets [][]byte, tailles []int, debut int) (int, error) {
 	n, err := t.Device.Read(paquets, tailles, debut)
-	if e := t.filtre.etat.Load(); e != nil {
-		for i, taille := range tailles[:n] {
-			if !e.passe(paquets[i][debut : debut+taille]) {
-				tailles[i] = 0 // WireGuard saute les paquets vides
-			}
+	for i, taille := range tailles[:n] {
+		if !t.filtre.passe(paquets[i][debut : debut+taille]) {
+			tailles[i] = 0 // WireGuard saute les paquets vides
 		}
 	}
 	return n, err
 }
 
-func (e *etat) passe(octets []byte) bool {
+func (f *Filtre) passe(octets []byte) bool {
 	p, lisible := lire(octets)
-	if !lisible {
+	if e := f.etat.Load(); e != nil && !(lisible && e.passe(p)) {
 		return false
 	}
+	if p.protocole == tcp && lisible {
+		f.suivre(p)
+	}
+	return true
+}
+
+func (e *etat) passe(p paquet) bool {
 	v := verdict{passe: true} // ICMP, surtout : Android ne dit pas à qui il est
 	switch {
 	case p.protocole == fragment:
@@ -201,7 +248,7 @@ func lire(o []byte) (p paquet, lisible bool) {
 	p.source = netip.AddrPortFrom(source, binary.BigEndian.Uint16(o[debut:]))
 	p.destination = netip.AddrPortFrom(destination, binary.BigEndian.Uint16(o[debut+2:]))
 	if p.protocole == tcp {
-		p.drapeaux = o[debut+13]
+		p.drapeaux, p.recu = o[debut+13], binary.BigEndian.Uint32(o[debut+8:])
 	}
 	return p, true
 }
@@ -213,4 +260,35 @@ func annonce(protocole uint8) bool {
 		return true
 	}
 	return false
+}
+
+// raccrocher fabrique le paquet par lequel un serveur coupe court à une connexion.
+func raccrocher(c connexion, recu uint32) []byte {
+	adresses := append(c.destination.Addr().AsSlice(), c.source.Addr().AsSlice()...)
+	segment := make([]byte, 20)
+	binary.BigEndian.PutUint16(segment, c.destination.Port())
+	binary.BigEndian.PutUint16(segment[2:], c.source.Port())
+	binary.BigEndian.PutUint32(segment[4:], recu)
+	segment[12], segment[13] = 5<<4, rst
+	binary.BigEndian.PutUint16(segment[16:], controle(adresses, []byte{0, tcp, 0, 20}, segment))
+	if c.source.Addr().Is6() {
+		return append(append([]byte{6 << 4, 0, 0, 0, 0, 20, tcp, 64}, adresses...), segment...)
+	}
+	entete := append([]byte{4<<4 + 5, 0, 0, 40, 0, 0, 0, 0, 64, tcp, 0, 0}, adresses...)
+	binary.BigEndian.PutUint16(entete[10:], controle(entete))
+	return append(entete, segment...)
+}
+
+// controle est la somme de contrôle d'IP et de TCP, sur des morceaux de longueur paire.
+func controle(morceaux ...[]byte) uint16 {
+	var somme uint32
+	for _, m := range morceaux {
+		for i := 0; i < len(m); i += 2 {
+			somme += uint32(binary.BigEndian.Uint16(m[i:]))
+		}
+	}
+	for somme > 0xffff {
+		somme = somme>>16 + somme&0xffff
+	}
+	return ^uint16(somme)
 }

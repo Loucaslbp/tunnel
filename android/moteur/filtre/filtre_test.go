@@ -82,17 +82,21 @@ func TestLire(t *testing.T) {
 		octets []byte
 		voulu  paquet
 	}{
-		"TCP v4":                 {v4(tcp, 0, seg), paquet{tcp4, syn, connexion{}}},
-		"TCP v4 avec options":    {v4(tcp, 40, seg), paquet{tcp4, syn, connexion{}}},
-		"UDP v4":                 {v4(udp, 0, dat), paquet{connexion: udp4}},
-		"premier fragment v4":    {fragment4(v4(udp, 0, dat), 0, 1), paquet{connexion: udp4, suite: suite4}},
-		"fragment v4":            {fragment4(v4(udp, 0, dat), 9, 1), paquet{connexion: suite4}},
-		"dernier fragment v4":    {fragment4(v4(udp, 0, nil), 9, 0), paquet{connexion: suite4}},
-		"TCP v6":                 {v6(tcp, seg), paquet{tcp6, syn, connexion{}}},
-		"UDP v6":                 {v6(udp, dat), paquet{connexion: udp6}},
-		"UDP v6, 3 extensions":   {v6(0, extension(60, 0), extension(43, 2), extension(udp, 1), dat), paquet{connexion: udp6}},
-		"TCP v6, authentifié":    {v6(51, extension(tcp, 1)[:12], seg), paquet{tcp6, syn, connexion{}}},
-		"premier fragment v6":    {v6(60, extension(44, 0), fragment6(udp, 0, 1), dat), paquet{connexion: udp6, suite: suite6}},
+		"TCP v4":              {v4(tcp, 0, seg), paquet{connexion: tcp4, drapeaux: syn}},
+		"TCP v4 avec options": {v4(tcp, 40, seg), paquet{connexion: tcp4, drapeaux: syn}},
+		"UDP v4":              {v4(udp, 0, dat), paquet{connexion: udp4}},
+		"premier fragment v4": {fragment4(v4(udp, 0, dat), 0, 1), paquet{connexion: udp4, suite: suite4}},
+		"fragment v4":         {fragment4(v4(udp, 0, dat), 9, 1), paquet{connexion: suite4}},
+		"dernier fragment v4": {fragment4(v4(udp, 0, nil), 9, 0), paquet{connexion: suite4}},
+		"TCP v6":              {v6(tcp, seg), paquet{connexion: tcp6, drapeaux: syn}},
+		"UDP v6":              {v6(udp, dat), paquet{connexion: udp6}},
+		"UDP v6, 3 extensions": {
+			v6(0, extension(60, 0), extension(43, 2), extension(udp, 1), dat), paquet{connexion: udp6},
+		},
+		"TCP v6, authentifié": {v6(51, extension(tcp, 1)[:12], seg), paquet{connexion: tcp6, drapeaux: syn}},
+		"premier fragment v6": {
+			v6(60, extension(44, 0), fragment6(udp, 0, 1), dat), paquet{connexion: udp6, suite: suite6},
+		},
 		"fragment v6":            {v6(60, extension(44, 0), fragment6(udp, 9, 1), dat), paquet{connexion: suite6}},
 		"fragment v6 en un seul": {v6(44, fragment6(udp, 0, 0), dat), paquet{connexion: udp6}},
 	} {
@@ -126,10 +130,16 @@ func TestLire(t *testing.T) {
 type interfaceFactice struct {
 	tun.Device
 	octets []byte
+	ecrits [][]byte
 }
 
 func (i *interfaceFactice) Read(paquets [][]byte, tailles []int, debut int) (int, error) {
 	tailles[0] = copy(paquets[0][debut:], i.octets)
+	return 1, nil
+}
+
+func (i *interfaceFactice) Write(paquets [][]byte, debut int) (int, error) {
+	i.ecrits = append(i.ecrits, paquets[0][debut:])
 	return 1, nil
 }
 
@@ -244,6 +254,52 @@ func TestMemoireBornee(t *testing.T) {
 	}
 }
 
+func TestRompre(t *testing.T) {
+	b := nouveauBanc(t, map[uint16]int{1: coupee})
+	b.filtre.Couper([]int{coupee})
+	b.attendre("coupée, donc pas à rompre", v4(tcp, 0, segment(1, 443, syn)), false, 1)
+	b.filtre.Couper(nil)
+	envoyer := func(port uint16, drapeaux uint8, recu uint32) {
+		for _, fabrique := range []func([]byte) []byte{
+			func(s []byte) []byte { return v4(tcp, 0, s) }, func(s []byte) []byte { return v6(tcp, s) },
+		} {
+			s := segment(port, 443, drapeaux)
+			binary.BigEndian.PutUint32(s[8:], recu)
+			b.attendre("connexion", fabrique(s), true, 0)
+		}
+	}
+	envoyer(2, syn, 0)
+	envoyer(2, ack, 70000)
+	envoyer(2, ack, 80000)
+	envoyer(3, syn, 0)
+	envoyer(3, fin|ack, 5)
+	envoyer(3, ack, 6) // déjà finie
+	b.filtre.Rompre()
+	if len(b.interieur.ecrits) != 2 {
+		t.Fatalf("%d connexions rompues", len(b.interieur.ecrits))
+	}
+	for _, octets := range b.interieur.ecrits {
+		p, lisible := lire(octets)
+		ici, la, entete := ici4, la4, 20
+		if p.source.Addr().Is6() {
+			ici, la, entete = ici6, la6, 40
+		} else if controle(octets[:20]) != 0 {
+			t.Error("somme de contrôle IP fausse")
+		}
+		voulu := connexion{tcp, netip.AddrPortFrom(la, 443), netip.AddrPortFrom(ici, 2)}
+		if !lisible || p.connexion != voulu || p.drapeaux != rst || binary.BigEndian.Uint32(octets[entete+4:]) != 80000 {
+			t.Errorf("%+v", p)
+		}
+		if controle(la.AsSlice(), ici.AsSlice(), []byte{0, tcp, 0, 20}, octets[entete:]) != 0 {
+			t.Error("somme de contrôle TCP fausse")
+		}
+	}
+	b.filtre.Rompre()
+	if len(b.interieur.ecrits) != 2 {
+		t.Error("rompues deux fois")
+	}
+}
+
 func FuzzPasse(f *testing.F) {
 	for _, p := range [][]byte{
 		v4(tcp, 8, segment(1, 443, syn)), fragment4(v4(udp, 0, datagramme(1, 53)), 0, 1),
@@ -253,18 +309,19 @@ func FuzzPasse(f *testing.F) {
 	}
 	uid := 0
 	filtre := Filtre{Proprietaire: func(uint8, netip.AddrPort, netip.AddrPort) int { return uid }}
+	filtre.Devant(nil)
 	filtre.Couper([]int{coupee})
 	f.Fuzz(func(t *testing.T, octets []byte) {
 		e := filtre.etat.Load()
 		p, lisible := lire(octets)
 		clear(e.connues)
 		uid = coupee
-		if e.passe(octets) && (!lisible || p.destination.Port() != 53 && (p.protocole == tcp || p.protocole == udp)) {
+		if filtre.passe(octets) && (!lisible || p.destination.Port() != 53 && (p.protocole == tcp || p.protocole == udp)) {
 			t.Errorf("une appli coupée passe : %+v", p)
 		}
 		clear(e.connues)
 		uid = autre
-		if !e.passe(octets) && lisible && p.protocole != fragment {
+		if !filtre.passe(octets) && lisible && p.protocole != fragment {
 			t.Errorf("une autre appli est coupée : %+v", p)
 		}
 	})

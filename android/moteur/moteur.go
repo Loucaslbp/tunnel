@@ -99,10 +99,16 @@ func moteurArreter() {
 }
 
 //export moteurConfigurer
-func moteurConfigurer(config string) bool {
+func moteurConfigurer(config string, autreServeur bool) bool {
 	verrou.Lock()
 	defer verrou.Unlock()
-	return tunnel != nil && tunnel.IpcSet(config) == nil
+	if tunnel == nil || tunnel.IpcSet(config) != nil {
+		return false
+	}
+	if autreServeur {
+		applis.Rompre()
+	}
+	return true
 }
 
 // moteurPrise donne notre prise réseau, en IPv4 ou en IPv6, ou -1.

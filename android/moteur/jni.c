@@ -61,10 +61,12 @@ JNIEXPORT void JNICALL Java_com_loucaslbp_tunnel_Moteur_arreter(JNIEnv *env, job
 	moteurArreter();
 }
 
-JNIEXPORT jboolean JNICALL Java_com_loucaslbp_tunnel_Moteur_configurer(JNIEnv *env, jobject o, jstring config)
+JNIEXPORT jboolean JNICALL Java_com_loucaslbp_tunnel_Moteur_configurer(JNIEnv *env, jobject o, jstring config,
+								      jboolean autre_serveur)
 {
 	const char *texte = (*env)->GetStringUTFChars(env, config, 0);
-	jboolean fait = moteurConfigurer((GoString){ texte, (*env)->GetStringUTFLength(env, config) });
+	GoString copie = { texte, (*env)->GetStringUTFLength(env, config) };
+	jboolean fait = moteurConfigurer(copie, autre_serveur);
 	(*env)->ReleaseStringUTFChars(env, config, texte);
 	return fait;
 }

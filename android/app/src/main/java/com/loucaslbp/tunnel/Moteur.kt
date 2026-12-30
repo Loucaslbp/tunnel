@@ -16,6 +16,7 @@ import java.net.InetSocketAddress
 object Moteur {
     private var tun: ParcelFileDescriptor? = null
     private var forme: List<Any>? = null // celle de l'interface ouverte
+    private var serveur: Any? = null // au bout du tunnel
     val ouvert get() = tun != null
 
     init {
@@ -23,7 +24,7 @@ object Moteur {
     }
 
     private external fun demarrer(tun: Int): Boolean
-    private external fun configurer(config: String): Boolean
+    private external fun configurer(config: String, autreServeur: Boolean): Boolean
     private external fun prise(v6: Boolean): Int
     private external fun arreter()
 
@@ -39,7 +40,8 @@ object Moteur {
      */
     fun ouvrir(service: VpnService, config: Config) {
         val i = config.`interface`
-        val voulue = listOf(i.addresses, i.dnsServers, i.mtu, config.peers.single().allowedIps)
+        val pair = config.peers.single()
+        val voulue = listOf(i.addresses, i.dnsServers, i.mtu, pair.allowedIps)
         // Le dernier appel ne change rien, mais Android ne l'accepte que si notre VPN est vraiment ouvert.
         val gardee = tun?.takeIf { forme == voulue && service.setUnderlyingNetworks(null) }
         val nouvelle = gardee ?: etablir(service, config)
@@ -50,10 +52,12 @@ object Moteur {
         // Rien ne part avant la suite : WireGuard doit d'abord pouvoir passer à côté du VPN.
         service.protect(prise(false))
         service.protect(prise(true))
-        if (!demarre || !configurer(config.toWgUserspaceString())) {
+        // Vers un autre serveur, les connexions en cours ne mènent plus à rien : le moteur les rompt.
+        if (!demarre || !configurer(config.toWgUserspaceString(), pair.endpoint != serveur)) {
             fermer()
             throw Erreur("Le moteur du tunnel ne démarre pas.")
         }
+        serveur = pair.endpoint
     }
 
     fun fermer() {
