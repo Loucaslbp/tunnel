@@ -214,6 +214,8 @@ if DNS == "systemd-resolved":
 Path("/etc/NetworkManager/conf.d").mkdir(parents=True, exist_ok=True)
 Path("/etc/NetworkManager/conf.d/essai.conf").write_text(
     f"[main]\nplugins=keyfile\nauth-polkit=false\ndns={DNS}\nrc-manager=file\nno-auto-default=*\n"
+    # Son propre contrôle de connexion sort par la carte, à côté du VPN : la sonde le compterait.
+    "[connectivity]\nenabled=false\n"
     "[device-essai]\nmatch-device=interface-name:wan0,interface-name:eth0\nmanaged=0\n")
 # /sys en lecture seule : sans udev ici, NetworkManager refuserait sinon de gérer une carte.
 subprocess.Popen(["unshare", "-m", "sh", "-c", "mount -o remount,ro,bind /sys; "
@@ -413,6 +415,7 @@ nmcli device set wan0 managed yes
 ip netns exec net nft -f -""", """
 add counter inet sonde box
 insert rule inet sonde c iifname "pc" ip daddr { 192.168.77.0/24, 224.0.0.0/4 } accept
+insert rule inet sonde c iifname "pc" ip6 daddr ff00::/8 accept
 insert rule inet sonde c iifname "pc" udp dport 9 ip daddr { 198.51.100.1, 192.168.77.1 } \
     counter name box accept
 table ip nat {
@@ -431,6 +434,8 @@ for nom, (adresse, routeur, _) in LIEUX.items():
 
 
 def aller(nom):
+    global ici
+    ici = LIEUX[nom][2]
     sh(f"ip -n net link set pc down; ip -n net link set pc address {LIEUX[nom][2]} up; "
        f"ip -n net -6 addr replace 2001:db8:1::1/64 dev pc nodad; nmcli connection up {nom}")
 
@@ -479,7 +484,8 @@ def reveil(texte, ouvert):
     """Ce que fait systemd quand le réseau change : l'app du paquet, sans écran."""
     r = subprocess.run(["tunnel-vpn", "--maison"], capture_output=True, text=True, timeout=90)
     qui = voisin("H" if ouvert else "L")
-    ok(r.returncode == 0 and PERSO.exists() == ouvert and (qui == "H") == ouvert,
+    ok(r.returncode == 0 and PERSO.exists() == ouvert and (qui == "H") == ouvert
+       and T.reseau_regle() == ici,  # Tunnel a bien vu ce réseau-ci, et n'a pas seulement laissé faire
        f"{texte} ({qui!r} répond, code {r.returncode}) {r.stderr}")
 
 
@@ -537,6 +543,7 @@ ok(fuites() == 0 and compteur("directs") == 0, "aucune fuite pendant la veille n
 faire(reseau.deconnecter)
 
 print("Réveil par systemd", flush=True)
+Path("/run/systemd/system").mkdir(parents=True, exist_ok=True)  # sans quoi il refuse de démarrer
 subprocess.Popen("exec /usr/lib/systemd/systemd --user >/tmp/session.log 2>&1", shell=True)
 for _ in range(50):
     if subprocess.run(["systemctl", "--user", "import-environment", "DBUS_SESSION_BUS_ADDRESS"],
