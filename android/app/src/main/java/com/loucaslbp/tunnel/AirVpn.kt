@@ -142,7 +142,8 @@ object AirVpn {
             if (essai > 0) delay(1000)
             try {
                 val j = JSONObject(telechargerTexte("$API/whatismyip/?format=json", 64 * 1024, 5_000))
-                return@withContext if (j.optBoolean("airvpn")) j.optString("ip") else null
+                // Un « non » juste après l'ouverture : Android faisait encore sortir l'app en direct. On insiste.
+                if (j.optBoolean("airvpn")) return@withContext j.optString("ip")
             } catch (_: IOException) {
             } catch (_: JSONException) {
             }
