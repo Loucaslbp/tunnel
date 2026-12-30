@@ -374,8 +374,10 @@ class EssaiTest {
         )
         trouver(By.res("com.android.settings:id/settings_button")).click()
         voir(interrupteur)
-        fun enPlace() =
+        trouver(By.checkable(true))
+        fun enPlace() = runCatching { // l'écran peut changer pendant qu'on le lit
             telephone.findObjects(By.checkable(true))[if (interrupteur == PERMANENT) 0 else 1].isChecked == actif
+        }.getOrDefault(false)
         if (enPlace()) return
         toucher(interrupteur)
         if (interrupteur == BLOCAGE && actif) trouver(By.res("android:id/button1")).click()

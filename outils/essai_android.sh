@@ -149,12 +149,12 @@ timeout 60 adb wait-for-disconnect; timeout 200 adb wait-for-device
 guets=()
 guetter() { # guetter NOM UID ADRESSE : note quand cette appli joint l'adresse, en secondes depuis l'allumage
     adb shell su "$2" sh >"$tmp/$1" <<<"while [ ! -e /data/local/tmp/assez ]; do
-        ping -c 1 -W 1 $3 >/dev/null 2>&1 && cut -d ' ' -f 1 /proc/uptime; done" &
+        ping -c 1 -W 1 $3 >/dev/null 2>&1 && cut -d ' ' -f 1 /proc/uptime; done; exit 0" &
     guets+=($!)
 }
 assez() { # arrête les guets et dit ce qu'ils ont vu
     adb shell touch /data/local/tmp/assez
-    wait "${guets[@]}" || true
+    for g in "${guets[@]}"; do wait "$g" || rater "un guet s'est arrêté avant la fin"; done
     guets=()
     adb shell rm /data/local/tmp/assez
     for g in "$@"; do echo "  $g : $(wc -l <"$tmp/$g") réponses $(sed -n '1p;$p' "$tmp/$g" | paste -sd ' ' -)"; done
@@ -170,9 +170,11 @@ attendre_reponse autre-vpn
 sleep 10
 echo "  DNS d'une appli coupée : $(adb shell su "$coupee" ping -c 1 -W 1 github.com 2>&1 | head -1)"
 assez coupee-direct coupee-vpn autre-direct autre-vpn tunnel-direct
+adb logcat -d -v uptime -s WireGuard/GoBackend | grep Bringing | tee "$tmp/ouvertures"
 [ -s "$tmp/autre-vpn" ] || rater "le tunnel ne s'est pas ouvert tout seul"
 [ ! -s "$tmp/autre-direct" ] || rater "une appli est sortie en direct"
 [ ! -s "$tmp/coupee-direct" ] && [ ! -s "$tmp/coupee-vpn" ] || rater "l'appli coupée a eu Internet"
+[ "$(grep -c UP "$tmp/ouvertures")" = 1 ] || rater "le tunnel s'est rouvert : l'appli y est passée un instant"
 echo "  ok    tunnel ouvert tout seul, et rien pour l'appli coupée dès le départ"
 
 echo "Blocage retiré dans les réglages d'Android"
@@ -195,6 +197,7 @@ toucher '"Block connections without VPN"'
 attendre_reponse retour
 sleep 10
 assez fuite retour
+adb logcat -d -v uptime -s WireGuard/GoBackend | grep Bringing | tail -2
 [ -s "$tmp/retour" ] || rater "l'appli n'est pas revenue dans le VPN"
 fuite=$(awk 'NR == 1 {debut = $1} END {print int(($1 - debut) * 1000)}' "$tmp/fuite")
 [ "$fuite" -lt 3000 ] || rater "sortie en direct pendant $fuite ms"
