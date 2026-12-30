@@ -204,7 +204,8 @@ object Vpn {
 
     @Synchronized
     private fun appliquerCoupures() {
-        val uids = Applis.presentes(app, reglages.coupees).values.toSet()
+        // Android peut donner un uid à part aux publicités d'une appli : le sien plus 10 000.
+        val uids = Applis.presentes(app, reglages.coupees).values.flatMap { listOf(it, it + 10_000) }.toSet()
         if (uids != coupees) Moteur.couper(uids.toIntArray())
         coupees = uids
     }

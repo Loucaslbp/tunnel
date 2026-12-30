@@ -15,7 +15,7 @@ import java.net.InetSocketAddress
 /** L'interface du VPN, et dessus WireGuard et notre filtre, compilés depuis android/moteur. */
 object Moteur {
     private var tun: ParcelFileDescriptor? = null
-    private var config: Config? = null
+    private var forme: List<Any>? = null // celle de l'interface ouverte
     val ouvert get() = tun != null
 
     init {
@@ -34,21 +34,23 @@ object Moteur {
     external fun octets(): Long
 
     /**
-     * Ouvre le tunnel, ou change de serveur. L'interface est gardée tant qu'elle convient : pendant qu'Android
-     * en change, les applis sortent en direct un court instant.
+     * Ouvre le tunnel, ou change de serveur. L'interface est gardée si elle convient : le temps qu'Android en
+     * change, les applis sortent en direct, environ un vingtième de seconde.
      */
-    fun ouvrir(service: VpnService, voulue: Config) {
+    fun ouvrir(service: VpnService, config: Config) {
+        val i = config.`interface`
+        val voulue = listOf(i.addresses, i.dnsServers, i.mtu, config.peers.single().allowedIps)
         // Le dernier appel ne change rien, mais Android ne l'accepte que si notre VPN est vraiment ouvert.
-        val gardee = tun?.takeIf { memeInterface(voulue) && service.setUnderlyingNetworks(null) }
-        val nouvelle = gardee ?: etablir(service, voulue)
+        val gardee = tun?.takeIf { forme == voulue && service.setUnderlyingNetworks(null) }
+        val nouvelle = gardee ?: etablir(service, config)
         val demarre = demarrer(nouvelle.dup().detachFd())
         if (gardee == null) tun?.close()
         tun = nouvelle
-        config = voulue
+        forme = voulue
         // Rien ne part avant la suite : WireGuard doit d'abord pouvoir passer à côté du VPN.
         service.protect(prise(false))
         service.protect(prise(true))
-        if (!demarre || !configurer(voulue.toWgUserspaceString())) {
+        if (!demarre || !configurer(config.toWgUserspaceString())) {
             fermer()
             throw Erreur("Le moteur du tunnel ne démarre pas.")
         }
@@ -59,10 +61,6 @@ object Moteur {
         tun?.close()
         tun = null
     }
-
-    private fun memeInterface(voulue: Config) = config?.let {
-        it.`interface` == voulue.`interface` && it.peers.single().allowedIps == voulue.peers.single().allowedIps
-    } ?: false
 
     private fun etablir(service: VpnService, config: Config): ParcelFileDescriptor {
         val i = config.`interface`

@@ -163,16 +163,16 @@ fun PageApplis(reglages: Reglages, etat: Etat, fermer: () -> Unit) {
 }
 
 private const val LIMITES =
-    "C'est tout ou rien : une appli coupée ne peut plus se connecter, ni par le VPN, ni en direct.\n\n" +
-        "Ça ne tient que tant que Tunnel est connecté. « VPN permanent », dans Android, le connecte dès " +
-        "l'allumage et le garde connecté.\n\n" +
+    "Une appli coupée ne peut plus se connecter, ni par le VPN, ni en direct. Il lui reste une chose : demander " +
+        "l'adresse d'un site, à travers le VPN.\n\n" +
+        "Elle n'est coupée que tant que Tunnel est connecté. Avec « VPN permanent », il se connecte dès " +
+        "l'allumage et le reste.\n\n" +
         "À l'allumage, tout passe en direct pendant quelques secondes, le temps que Tunnel se connecte. " +
-        "« Bloquer les connexions sans VPN », juste dessous, coupe tout en attendant. Mais ton téléphone ne " +
-        "joint alors plus les appareils de la maison : NAS, domotique, Chromecast.\n\n" +
-        "Une appli coupée peut encore demander l'adresse d'un site. La question passe par le VPN : ton " +
-        "opérateur ne la voit pas. Et avec « Accès au réseau local », elle joint les appareils de la maison.\n\n" +
+        "« Bloquer les connexions sans VPN » évite ça, mais ton téléphone ne joint alors plus les appareils de " +
+        "la maison : NAS, domotique, Chromecast.\n\n" +
+        "Avec « Accès au réseau local », une appli coupée joint encore ces appareils.\n\n" +
         "Ses notifications peuvent encore arriver, car elles passent par les services Google. Couper ces " +
-        "services arrête les notifications de toutes tes applis.\n\n" +
+        "services arrête celles de toutes tes applis.\n\n" +
         "Certaines applis vont ensemble pour Android : en couper une coupe les autres."
 
 /** Ce qu'il faut pour que les applis soient coupées, et le restent. */
