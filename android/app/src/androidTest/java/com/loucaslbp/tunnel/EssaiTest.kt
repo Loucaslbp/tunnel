@@ -26,6 +26,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -137,6 +138,10 @@ class EssaiTest {
             reglerAndroid(PERMANENT, false)
         fermer()
     }
+
+    /** Sinon, l'app rouvrirait le tunnel après sa mise à jour, qu'outils/essai_android.sh essaie juste après. */
+    @After
+    fun ranger() = fermer()
 
     private fun fermer() {
         Vpn.deconnecter()
@@ -639,10 +644,10 @@ class EssaiTest {
             connecter()
             Cobaye.faire("suivre", "$ip 82")
             connecter()
-            Thread.sleep(1000)
+            Thread.sleep(3000) // passé le début, Android tarde à dire ce qu'il a reçu, et le moteur est en retard
             assertTrue("même serveur : les connexions continuent", silence(Cobaye::faire) < 1000)
             connecter(autre)
-            assertTrue("autre serveur : elles sont rompues, et l'appli le sait", silence(Cobaye::faire) > 60_000)
+            attendre("autre serveur : elles sont rompues, et l'appli le sait", 5) { silence(Cobaye::faire) > 60_000 }
         }
         assertEquals("dix changements de serveur", 0, sortisEnDirect {
             repeat(10) { connecter(if (it % 2 == 0) hote else autre) }
@@ -672,6 +677,8 @@ class EssaiTest {
         fun ferme() = Vpn.etat.value.run { connecte && occupe == null && !local }
         /** Une appli ordinaire, puis une appli coupée : elle ne passe jamais par le VPN. */
         fun verifier(quand: String, ouvert: Boolean) {
+            // Android finit de changer les routes juste après avoir ouvert l'interface.
+            if (ouvert) attendre("$quand, en direct", 10) { joindre("10.0.2.2", 80) == "D" }
             assertEquals(quand, if (ouvert) "A6DA6D" else PAR_LE_VPN, sorties(Cobaye::faire))
             assertEquals("$quand, appli coupée", if (ouvert) EN_DIRECT else "", sorties())
             assertEquals("$quand, par la box", if (ouvert) "" else "MM", nas())

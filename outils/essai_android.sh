@@ -162,7 +162,6 @@ visiter 6-refusee
 grep -q "v$prefixe.$((code + 2))/tunnel.apk" "$tmp/site.log" || { echo "ÉCHEC : jamais téléchargée"; exit 1; }
 echo "  ok    téléchargée puis refusée"
 
-echo "Une appli coupée et « VPN permanent », téléphone redémarré"
 adb uninstall $app >/dev/null
 adb install "$sorties/essai/app-essai.apk" >/dev/null
 adb shell appops set $app REQUEST_INSTALL_PACKAGES allow
@@ -221,6 +220,15 @@ toucher() { # touche l'élément de l'écran qui porte ce texte ou ce nom
         | awk '{print int(($1 + $3) / 2), int(($2 + $4) / 2)}')
 }
 
+echo "Mise à jour sans « VPN permanent », tunnel ouvert"
+adb shell am start -W -n $app/.MainActivity >/dev/null
+adb shell su 0 am start-service -a android.net.VpnService -p $app >/dev/null # comme le fait Android à l'allumage
+suivre
+adb install -r "$sorties/essai/app-essai.apk" >/dev/null
+suivre
+echo "  ok    Tunnel l'a rouvert lui-même"
+
+echo "Une appli coupée et « VPN permanent », téléphone redémarré"
 redemarrer 0
 suivre
 for n in coupee-direct autre-direct; do

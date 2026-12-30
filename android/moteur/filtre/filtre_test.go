@@ -3,6 +3,7 @@ package filtre
 import (
 	"encoding/binary"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"golang.zx2c4.com/wireguard/tun"
@@ -301,9 +302,36 @@ func TestRompre(t *testing.T) {
 			t.Error("somme de contrôle TCP fausse")
 		}
 	}
+
+	// Des données venaient d'arriver : Android refuse notre numéro, et le paquet qu'il envoie donne le bon.
+	raccroches := func(quoi string, drapeaux uint8, passe bool, voulu ...uint32) {
+		t.Helper()
+		b.interieur.ecrits = nil
+		s := segment(2, 443, drapeaux)
+		binary.BigEndian.PutUint32(s[8:], 90000)
+		b.attendre(quoi, v4(tcp, 0, s), passe, 0)
+		var obtenu []uint32
+		for _, octets := range b.interieur.ecrits {
+			obtenu = append(obtenu, binary.BigEndian.Uint32(octets[24:]))
+		}
+		if !slices.Equal(obtenu, voulu) {
+			t.Errorf("%s : %d", quoi, obtenu)
+		}
+	}
+	raccroches("numéro refusé", ack, false, 90000)
+	raccroches("fin d'une connexion rompue", fin|ack, false, 90000)
+	raccroches("l'appli raccroche aussi", rst, false)
+	raccroches("nouvelle connexion, même port", syn, true)
+	raccroches("elle marche", ack, true)
+
+	b.interieur.ecrits = nil
 	b.filtre.Rompre()
-	if len(b.interieur.ecrits) != 2 {
-		t.Error("rompues deux fois")
+	if len(b.interieur.ecrits) != 1 {
+		t.Errorf("la nouvelle seulement, pas %d", len(b.interieur.ecrits))
+	}
+	b.filtre.Rompre()
+	if len(b.interieur.ecrits) != 1 || len(b.filtre.ouvertes) != 1 {
+		t.Errorf("il ne reste que celle du NAS, pas %d", len(b.filtre.ouvertes))
 	}
 }
 

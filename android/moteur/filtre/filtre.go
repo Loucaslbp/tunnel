@@ -47,7 +47,13 @@ type Filtre struct {
 
 	verrou     sync.Mutex
 	interieure tun.Device
-	ouvertes   map[connexion]uint32 // connexions TCP, et où elles en sont
+	ouvertes   map[connexion]avancee // connexions TCP
+}
+
+// avancee dit où en est une connexion TCP.
+type avancee struct {
+	recu   uint32 // le prochain octet attendu du serveur
+	rompue bool
 }
 
 type etat struct {
@@ -81,7 +87,7 @@ func (f *Filtre) Devant(t tun.Device) tun.Device {
 	defer f.verrou.Unlock()
 	f.interieure = t
 	if f.ouvertes == nil {
-		f.ouvertes = map[connexion]uint32{}
+		f.ouvertes = map[connexion]avancee{}
 	}
 	return filtree{t, f}
 }
@@ -92,27 +98,39 @@ func (f *Filtre) Devant(t tun.Device) tun.Device {
 func (f *Filtre) Rompre() {
 	f.verrou.Lock()
 	defer f.verrou.Unlock()
-	for c, recu := range f.ouvertes {
-		if !f.Maison(c.destination.Addr()) {
-			f.interieure.Write([][]byte{raccrocher(c, recu)}, 0)
+	for c, a := range f.ouvertes {
+		if a.rompue { // la fois d'avant
 			delete(f.ouvertes, c)
+		} else if !f.Maison(c.destination.Addr()) {
+			f.interieure.Write([][]byte{raccrocher(c, a.recu)}, 0)
+			f.ouvertes[c] = avancee{rompue: true}
 		}
 	}
 }
 
-// suivre retient où en est une connexion TCP, de son premier paquet au dernier.
-func (f *Filtre) suivre(p paquet) {
+// suivre retient où en est une connexion TCP, de son premier paquet au dernier. Faux si elle est rompue.
+func (f *Filtre) suivre(p paquet) bool {
 	f.verrou.Lock()
 	defer f.verrou.Unlock()
-	_, ouverte := f.ouvertes[p.connexion]
+	a, connue := f.ouvertes[p.connexion]
+	debute := p.drapeaux&syn != 0
+	if a.rompue && !debute {
+		// Android n'a pas raccroché : des données venaient d'arriver, et notre numéro était périmé. Ce paquet
+		// donne le bon.
+		if p.drapeaux&rst == 0 {
+			f.interieure.Write([][]byte{raccrocher(p.connexion, p.recu)}, 0)
+		}
+		return false
+	}
 	if p.drapeaux&(fin|rst) != 0 {
 		delete(f.ouvertes, p.connexion)
-	} else if ouverte || p.drapeaux&syn != 0 {
-		if !ouverte && len(f.ouvertes) >= memoire {
+	} else if connue || debute {
+		if !connue && len(f.ouvertes) >= memoire {
 			clear(f.ouvertes)
 		}
-		f.ouvertes[p.connexion] = p.recu
+		f.ouvertes[p.connexion] = avancee{recu: p.recu}
 	}
+	return true
 }
 
 type filtree struct {
@@ -135,10 +153,7 @@ func (f *Filtre) passe(octets []byte) bool {
 	if e := f.etat.Load(); e != nil && !(lisible && e.passe(p)) {
 		return false
 	}
-	if p.protocole == tcp && lisible {
-		f.suivre(p)
-	}
-	return true
+	return p.protocole != tcp || !lisible || f.suivre(p)
 }
 
 func (e *etat) passe(p paquet) bool {

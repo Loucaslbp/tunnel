@@ -150,8 +150,14 @@ object Maj {
     }
 }
 
+/** Le résultat d'une installation, puis la nouvelle version qui prend la suite. */
 class SuiviMaj : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            val suite = goAsync()
+            Vpn.rouvrir().invokeOnCompletion { suite.finish() }
+            return
+        }
         when (val etat = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_SUCCESS -> Unit
             PackageInstaller.STATUS_FAILURE_ABORTED -> Unit // refusé par la personne

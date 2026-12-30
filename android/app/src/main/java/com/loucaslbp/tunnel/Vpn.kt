@@ -125,6 +125,15 @@ object Vpn {
         }
     }
 
+    /**
+     * Une mise à jour vient de fermer le tunnel. « VPN permanent » le rouvre aussi, mais pas à tous les coups : il ne
+     * fait rien si Android croit encore l'ancien ouvert.
+     */
+    fun rouvrir() = scope.launch {
+        if (reglages.ouvert && reglages.allumage == numeroAllumage() && !etat.value.connecte)
+            reglages.serveur?.let { connecter(it).join() }
+    }
+
     private fun numeroAllumage() = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, 0)
 
     /**
@@ -214,6 +223,7 @@ object Vpn {
             Moteur.ouvrir(ServiceVpn.lancer(app), Configs.pour(conf, serveur.ip, local))
             reglages.serveur = serveur
             reglages.allumage = numeroAllumage()
+            reglages.ouvert = true
             interne.update { it.copy(connecte = true, serveur = serveur, ip = null, verifie = false, local = local) }
             suivreMaison()
             null
@@ -289,6 +299,7 @@ object Vpn {
     private fun fermer() {
         verification?.cancel()
         Moteur.fermer()
+        reglages.ouvert = false
         ServiceVpn.arreter()
         interne.update { it.copy(connecte = false, ip = null, verifie = false, local = false, box = false) }
     }
