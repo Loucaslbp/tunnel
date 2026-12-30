@@ -17,6 +17,7 @@ app claire, et prépare aussi les configs de tes autres machines (NAS, télépho
 - **Change de serveur s'il sature**, si tu l'actives : vérification toutes les 15 minutes.
 - **Qui utilise ton compte** : les appareils connectés, leur serveur, leur débit, et un bouton pour
   en déconnecter un à distance.
+- **Couper Internet à des applis** de ton choix (Android).
 - **Tes autres machines** : bloc Docker prêt pour Gluetun, QR code pour le téléphone, fichier
   `.conf`, ou fichier protégé par mot de passe pour un ami.
 - **Se met à jour tout seul** à l'ouverture.
@@ -79,9 +80,24 @@ jusqu'au prochain réseau.
 du PC, ou dans **Réglages > Ton compte AirVPN** sur le téléphone. Elle donne accès à ton compte : ne
 la partage avec personne.
 
-**Avec Rethink sur Android**, qui bloque les applis : Android n'accepte qu'un VPN à la fois, donc
-Tunnel et Rethink ne peuvent pas tourner ensemble. Scanne plutôt le QR code du téléphone dans
-Rethink (**Configure > Proxy > Setup WireGuard**), qui fera les deux.
+**Pour couper Internet à des applis** sur Android, ouvre **Réglages > Couper Internet à des applis**
+et coche-les. Il faut aussi activer *VPN permanent* et *Bloquer les connexions sans VPN* dans
+Android : la page t'y emmène.
+
+- C'est tout ou rien : une appli coupée ne peut plus se connecter, ni par le VPN, ni en direct.
+- Android lui laisse une chose : demander l'adresse d'un site (le DNS). Ces questions sortent hors du
+  VPN, donc ton opérateur peut voir quels sites elle cherche.
+- Ses notifications peuvent encore arriver, car elles passent par les services Google. Couper ces
+  services arrête celles de toutes tes applis.
+- Avec ce blocage, le téléphone ne joint plus en direct les appareils de la maison (NAS, domotique,
+  Chromecast), même si *Accès au réseau local* est activé.
+- Si tu retires *Bloquer les connexions sans VPN*, tes applis coupées repassent par le VPN, après
+  environ une seconde en direct.
+
+La liste de tes applis reste sur le téléphone.
+
+Cette fonction remplace Rethink, qui bloque aussi les applis. C'est un VPN lui aussi, et Android n'en
+accepte qu'un à la fois : il faut choisir entre les deux.
 
 Une config ne sert qu'à une machine à la fois. Si deux machines partagent la même, elles se
 coupent la connexion l'une l'autre.

@@ -136,6 +136,7 @@ fun Ecran(activite: MainActivity) {
     var explique by rememberSaveable { mutableStateOf(false) }
     var recherche by rememberSaveable { mutableStateOf("") }
     var montreReglages by rememberSaveable { mutableStateOf(false) }
+    var montreApplis by rememberSaveable { mutableStateOf(false) }
     var montreCompte by rememberSaveable { mutableStateOf(false) }
     var alerte by remember { mutableStateOf<String?>(null) }
     var chiffre by remember { mutableStateOf<String?>(null) }
@@ -247,7 +248,8 @@ fun Ecran(activite: MainActivity) {
         fichier.launch(arrayOf("*/*"))
     }
 
-    if (montreCompte) PageCompte(reglages, conf?.let(Configs::adresse), { alerte = it }) { montreCompte = false }
+    if (montreApplis) PageApplis(reglages, etat) { montreApplis = false }
+    else if (montreCompte) PageCompte(reglages, conf?.let(Configs::adresse), { alerte = it }) { montreCompte = false }
     else Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
@@ -348,6 +350,7 @@ fun Ecran(activite: MainActivity) {
     if (montreReglages) FeuilleReglages(
         reglages, etat, conf != null,
         fermer = { montreReglages = false },
+        applis = { montreReglages = false; montreApplis = true },
         compte = { montreReglages = false; montreCompte = true },
         actualiser = { montreReglages = false; forcer = true; lectures++ },
         chercherMaj = { montreReglages = false; Maj.chercher(activite, demande = true) },
@@ -497,7 +500,7 @@ fun Ligne(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FeuilleReglages(
-    reglages: Reglages, etat: Etat, aUneConf: Boolean, fermer: () -> Unit, compte: () -> Unit,
+    reglages: Reglages, etat: Etat, aUneConf: Boolean, fermer: () -> Unit, applis: () -> Unit, compte: () -> Unit,
     actualiser: () -> Unit, chercherMaj: () -> Unit, scanner: () -> Unit, fichier: () -> Unit, oublier: () -> Unit
 ) {
     val contexte = LocalContext.current
@@ -507,13 +510,10 @@ private fun FeuilleReglages(
     var veille by remember { mutableStateOf(reglages.veille) }
     var confirme by remember { mutableStateOf(false) }
     var permanent by remember { mutableStateOf(false) }
-    var blocage by remember { mutableStateOf(false) }
+    val blocage = etat.connecte && etat.blocage
     val portee = rememberCoroutineScope()
     LifecycleResumeEffect(etat.connecte) {
-        portee.launch {
-            permanent = withContext(Dispatchers.IO) { Vpn.permanent() }
-            blocage = withContext(Dispatchers.IO) { Vpn.blocage() }
-        }
+        portee.launch { permanent = withContext(Dispatchers.IO) { Vpn.permanent() } }
         onPauseOrDispose { }
     }
 
@@ -545,12 +545,24 @@ private fun FeuilleReglages(
                 reglages.majAuto = v
             }
             ligne(
+                "Couper Internet à des applis",
+                when {
+                    reglages.coupees.isEmpty() -> "Elles ne se connectent plus, ni par le VPN, ni en direct"
+                    !blocage -> "Rien n'est coupé pour l'instant : ouvre pour voir ce qu'il manque"
+                    etat.coupees.size == 1 -> "1 appli coupée"
+                    else -> "${etat.coupees.size} applis coupées"
+                },
+                action = applis
+            )
+            ligne(
                 "Ton compte AirVPN",
                 "Les appareils connectés, leur serveur, leur débit, et tes jours d'abonnement restants",
                 action = compte
             )
             ligne(
-                "Accès au réseau local", "Pour joindre ton NAS ou ta domotique à la maison, hors du VPN",
+                "Accès au réseau local",
+                if (blocage) "Sans effet : Android bloque tout ce qui ne passe pas par le VPN"
+                else "Pour joindre ton NAS ou ta domotique à la maison, hors du VPN",
                 { Switch(local, ::changeLocal, Modifier.semantics { contentDescription = "Accès au réseau local" }) }
             ) { changeLocal(!local) }
             ligne(

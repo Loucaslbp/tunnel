@@ -1,11 +1,15 @@
 package com.loucaslbp.tunnel
 
 import android.content.Intent
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,13 +17,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
@@ -27,6 +32,10 @@ import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+
+// Dans les réglages d'Android
+private const val PERMANENT = "Always-on VPN"
+private const val BLOCAGE = "Block connections without VPN"
 
 /** Lancé par outils/essai_android.sh, avec un vrai serveur WireGuard sur la machine hôte. */
 @RunWith(AndroidJUnit4::class)
@@ -38,13 +47,14 @@ class EssaiTest {
         Base64.decode(InstrumentationRegistry.getArguments().getString("conf"), Base64.DEFAULT)
     )
     private val hote = Serveur("Essai", "Zurich", "10.0.2.2", 31, "ch")
+    private val cobaye = instrumentation.context.packageName // l'app d'essai, qui a son uid et droit à Internet
 
     private fun attendre(quoi: String, secondes: Int = 15, condition: () -> Boolean) {
-        repeat(secondes * 10) {
-            if (condition()) return
+        val fin = SystemClock.elapsedRealtime() + secondes * 1000
+        while (!condition()) {
+            if (SystemClock.elapsedRealtime() > fin) fail("$quoi : trop long. ${Vpn.etat.value}")
             Thread.sleep(100)
         }
-        fail("$quoi : trop long. ${Vpn.etat.value}")
     }
 
     private fun joindre(ip: String, port: Int): String? = try {
@@ -74,22 +84,30 @@ class EssaiTest {
         voir("Réglages")
     }
 
-    private fun voir(texte: String) {
-        if (telephone.wait(Until.hasObject(By.text(texte)), 40_000) == true) return
+    private fun trouver(quoi: BySelector): UiObject2 {
+        telephone.wait(Until.findObject(quoi), 40_000)?.let { return it }
         photo("0-echec")
         val vue = ByteArrayOutputStream().also(telephone::dumpWindowHierarchy).toString("UTF-8")
-        fail("« $texte » ne s'affiche pas. À l'écran : " + Regex("""(package|text)="([^"]+)"""").findAll(vue)
+        throw AssertionError("$quoi introuvable. À l'écran : " + Regex("""(package|text)="([^"]+)"""").findAll(vue)
             .map { it.groupValues[2] }.distinct().joinToString())
     }
 
-    private fun toucher(texte: String) {
-        voir(texte)
-        telephone.findObject(By.text(texte)).click()
+    private fun voir(texte: String) {
+        trouver(By.text(texte))
     }
 
-    /** Un essai raté ne laisse pas son tunnel ouvert au suivant. */
-    @After
-    fun fermer() {
+    private fun toucher(texte: String) = trouver(By.text(texte)).click()
+
+    /** Un essai raté ne laisse rien au suivant : ni tunnel ouvert, ni réglage d'Android. */
+    @Before
+    fun preparer() {
+        Reglages(app).run { coupees = emptySet(); blocage = false; reseauLocal = false }
+        if (app.packageName in telephone.executeShellCommand("settings get secure always_on_vpn_app"))
+            reglerAndroid(PERMANENT, false)
+        fermer()
+    }
+
+    private fun fermer() {
         Vpn.deconnecter()
         attendre("déconnexion") { !Vpn.etat.value.connecte && Vpn.etat.value.occupe == null }
     }
@@ -345,7 +363,124 @@ class EssaiTest {
         telephone.findObject(By.text("Réglages")).click()
         assertTrue(telephone.wait(Until.hasObject(By.text("Accès au réseau local")), 5_000))
         photo("4-reglages")
+        toucher("Couper Internet à des applis")
+        voir("Connecte-toi d'abord")
+        photo("4e-applis")
+        toucher("Bon à savoir")
+        photo("4f-bon-a-savoir")
         reglages.majAuto = true
+    }
+
+    /** Dans les vrais réglages d'Android, comme la personne : la roue à côté de Tunnel, puis l'interrupteur. */
+    private fun reglerAndroid(interrupteur: String, actif: Boolean) {
+        app.startActivity(
+            Intent(Settings.ACTION_VPN_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        )
+        trouver(By.res("com.android.settings:id/settings_button")).click()
+        voir(interrupteur)
+        trouver(By.checkable(true))
+        fun enPlace() = runCatching { // l'écran peut changer pendant qu'on le lit
+            telephone.findObjects(By.checkable(true))[if (interrupteur == PERMANENT) 0 else 1].isChecked == actif
+        }.getOrDefault(false)
+        if (enPlace()) return
+        toucher(interrupteur)
+        if (interrupteur == BLOCAGE && actif) trouver(By.res("android:id/button1")).click()
+        attendre("$interrupteur : $actif", 5) { enPlace() }
+    }
+
+    private fun uid(paquet: String) = app.packageManager.getPackageUid(paquet, 0)
+
+    /** Par où sort cette appli ? 10.128.0.1 ne répond qu'à travers le VPN, et 10.0.2.2 qu'en direct. */
+    private fun sorties(paquet: String) = mapOf("VPN" to "10.128.0.1", "direct" to "10.0.2.2").filterValues {
+        " 1 received" in telephone.executeShellCommand("su ${uid(paquet)} ping -c 1 -W 2 $it")
+    }.keys
+
+    @Test
+    fun applisSansInternet() {
+        telephone.executeShellCommand("appops set ${app.packageName} ACTIVATE_VPN allow")
+        val reglages = Reglages(app)
+        reglages.majAuto = false
+        reglages.conf = Configs.lire(conf)
+        val normale = Applis.SERVICES_GOOGLE
+        val parLeVpn = setOf("VPN")
+        fun connecter() {
+            Vpn.connecter(hote)
+            Thread.sleep(500)
+            // Le faux AirVPN est lui-même sur le réseau local : avec cet accès, il ne peut pas confirmer l'IP.
+            attendre("connexion") {
+                Vpn.etat.value.run { connecte && occupe == null && (ip != null || reglages.reseauLocal) }
+            }
+        }
+        /** Dans la page de l'app. Le changement s'applique quand on la quitte. */
+        fun basculerCobaye(photo: String, attendu: String) {
+            ouvrirApp()
+            toucher("Réglages")
+            toucher("Couper Internet à des applis")
+            trouver(By.clazz("android.widget.EditText")).text = "cobaye"
+            toucher("Cobaye")
+            voir(attendu)
+            photo(photo)
+            telephone.pressBack()
+            voir("Réglages")
+        }
+        assertEquals("sans VPN", setOf("direct"), sorties(cobaye))
+        connecter()
+        basculerCobaye("7a-manque", "Pas encore coupée")
+        assertEquals("sans le blocage d'Android, une appli cochée reste dans le VPN", parLeVpn, sorties(cobaye))
+
+        reglerAndroid(PERMANENT, true)
+        reglerAndroid(BLOCAGE, true)
+        attendre("Tunnel voit le blocage", 5) { Vpn.etat.value.blocage }
+        attendre("l'appli cochée n'a plus rien", 10) { sorties(cobaye).isEmpty() }
+        assertEquals("les autres restent dans le VPN", parLeVpn, sorties(normale))
+
+        basculerCobaye("7b-decochee", "Rétablie quand tu quittes cette page")
+        attendre("décochée, elle revient dans le VPN", 10) { sorties(cobaye) == parLeVpn }
+        basculerCobaye("7c-cochee", "Coupée quand tu quittes cette page")
+        attendre("recochée, elle n'a plus rien", 10) { sorties(cobaye).isEmpty() }
+
+        reglages.reseauLocal = true
+        connecter()
+        assertEquals("le blocage empêche l'accès au réseau local", parLeVpn, sorties(normale))
+        assertEquals(emptySet<String>(), sorties(cobaye))
+        reglages.reseauLocal = false
+
+        // Dernière réponse connue fausse, et une appli désinstallée dans la liste
+        fermer()
+        reglages.blocage = false
+        reglages.coupees += "appli.desinstallee"
+        connecter()
+        assertEquals("blocage découvert à l'ouverture", emptySet<String>(), sorties(cobaye))
+
+        reglerAndroid(BLOCAGE, false)
+        attendre("Tunnel voit la fin du blocage", 5) { !Vpn.etat.value.blocage }
+        attendre("elle revient dans le VPN", 10) { sorties(cobaye) == parLeVpn }
+
+        fermer()
+        reglages.blocage = true
+        connecter()
+        assertEquals("fin du blocage découverte à l'ouverture", parLeVpn, sorties(cobaye))
+
+        reglerAndroid(BLOCAGE, true)
+        attendre("à nouveau coupée", 10) { sorties(cobaye).isEmpty() }
+        reglerAndroid(PERMANENT, false)
+        attendre("Android ferme le tunnel", 5) { !Vpn.etat.value.connecte }
+        Thread.sleep(3000)
+        assertFalse("Tunnel ne le rouvre pas : ${Vpn.etat.value}", Vpn.etat.value.connecte)
+        reglages.majAuto = true
+    }
+
+    /** Lancé à part par outils/essai_android.sh, juste avant de redémarrer le téléphone. */
+    @Test
+    fun avantRedemarrage() {
+        assumeTrue(InstrumentationRegistry.getArguments().containsKey("redemarrage"))
+        val reglages = Reglages(app)
+        reglages.serveur = hote
+        reglages.meilleurAuDemarrage = false
+        reglages.coupees = setOf(cobaye)
+        reglages.blocage = true
+        reglages.conf = Configs.lire(conf) // en dernier : lui seul attend que tout soit écrit
     }
 
     /** Le compte est celui d'outils/faux_airvpn.py. */
@@ -358,15 +493,17 @@ class EssaiTest {
         reglages.cleApi = null
         ouvrirApp()
         voir("Suisse")
-        telephone.swipe(360, 1300, 360, 500, 150)
         fun enHaut() = telephone.hasObject(By.text("Non protégé"))
-        assertFalse("la liste a défilé", enHaut())
+        attendre("la liste défile") {
+            telephone.swipe(360, 1300, 360, 500, 150)
+            !enHaut()
+        }
         toucher("Réglages")
         toucher("Ton compte AirVPN")
 
         val refus = "AirVPN refuse cette clé. Vérifie qu'elle est bien activée."
         fun essayer(cle: String) {
-            telephone.wait(Until.findObject(By.clazz("android.widget.EditText")), 10_000)!!.text = cle
+            trouver(By.clazz("android.widget.EditText")).text = cle
             telephone.wait(Until.gone(By.text(refus)), 5_000) // le bouton remonte quand le refus s'efface
             toucher("Enregistrer")
         }

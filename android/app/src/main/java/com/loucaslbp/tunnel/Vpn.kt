@@ -2,6 +2,7 @@ package com.loucaslbp.tunnel
 
 import android.app.Application
 import android.content.Context
+import android.database.ContentObserver
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -13,6 +14,7 @@ import android.provider.Settings
 import com.wireguard.android.backend.BackendException
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
+import com.wireguard.config.Config
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +45,9 @@ data class Etat(
     val occupe: String? = null, // texte de l'action en cours
     val ip: String? = null, // IP visible, confirmée par AirVPN
     val verifie: Boolean = false, // AirVPN a été interrogé depuis la connexion
+    // À lire tunnel ouvert : Android bloque-t-il Internet hors du VPN, et les applis coupées (paquet et uid)
+    val blocage: Boolean = false,
+    val coupees: Map<String, Int> = emptyMap(),
     val erreur: String? = null
 )
 
@@ -77,13 +82,25 @@ object Vpn : Tunnel {
                 automate = scope.launch { connecterAuMieux() }
             }
         }
+        // Android ne laisse pas lire ce réglage, mais prévient quand il change. S'il refusait un jour, on s'en
+        // passerait : une app qui plante au démarrage ne pourrait plus se mettre à jour.
+        runCatching {
+            val reglage = Settings.Secure.getUriFor("always_on_vpn_lockdown")
+            app.contentResolver.registerContentObserver(reglage, false, object : ContentObserver(null) {
+                override fun onChange(selfChange: Boolean) {
+                    if (interne.value.connecte) ajusterBlocage() else reglages.blocage = false
+                }
+            })
+        }
         // Rien quand l'écran est éteint. Et ces petites attentes ne réveillent jamais le téléphone.
         val ecran = context.getSystemService(PowerManager::class.java)
         scope.launch {
             var derniere = SystemClock.elapsedRealtime()
             while (true) {
                 delay(30_000)
-                if (SystemClock.elapsedRealtime() - derniere < VEILLE || !ecran.isInteractive) continue
+                if (!ecran.isInteractive) continue
+                if (reglages.coupees.isNotEmpty()) ajusterBlocage()
+                if (SystemClock.elapsedRealtime() - derniere < VEILLE) continue
                 derniere = SystemClock.elapsedRealtime()
                 if (reglages.veille && etat.value.connecte && etat.value.occupe == null) {
                     val tache = launch { veiller() }
@@ -180,28 +197,66 @@ object Vpn : Tunnel {
     }
 
     private fun ouvrir(serveur: Serveur) = scope.launch {
-        verrou.withLock {
-            interne.update { it.copy(occupe = "Connexion à ${serveur.ville}…", erreur = null) }
-            val erreur = try {
-                val conf = reglages.conf ?: throw Erreur("Ajoute d'abord ta config AirVPN.")
-                moteur.setState(this@Vpn, Tunnel.State.UP, Configs.pour(conf, serveur.ip, reglages.reseauLocal))
-                reglages.serveur = serveur
-                reglages.allumage = numeroAllumage()
-                interne.update { it.copy(serveur = serveur) }
-                null
-            } catch (e: Erreur) {
-                e.message
-            } catch (e: BackendException) {
-                when (e.reason) {
-                    BackendException.Reason.VPN_NOT_AUTHORIZED ->
-                        "Ouvre Tunnel et autorise la connexion VPN."
-                    else -> "Android n'a pas pu ouvrir le tunnel (${e.reason})."
-                }
-            } catch (e: Exception) {
-                "Le tunnel ne s'est pas ouvert : ${e.message}"
+        verrou.withLock { etablir(serveur, "Connexion à ${serveur.ville}…") }
+    }
+
+    private fun etablir(serveur: Serveur, action: String) {
+        interne.update { it.copy(occupe = action, erreur = null) }
+        val erreur = try {
+            monter(reglages.conf ?: throw Erreur("Ajoute d'abord ta config AirVPN."), serveur)
+            reglages.serveur = serveur
+            reglages.allumage = numeroAllumage()
+            interne.update { it.copy(serveur = serveur) }
+            null
+        } catch (e: Erreur) {
+            e.message
+        } catch (e: BackendException) {
+            when (e.reason) {
+                BackendException.Reason.VPN_NOT_AUTHORIZED ->
+                    "Ouvre Tunnel et autorise la connexion VPN."
+                else -> "Android n'a pas pu ouvrir le tunnel (${e.reason})."
             }
-            interne.update { it.copy(occupe = null, erreur = erreur) }
-            if (erreur == null) verifier()
+        } catch (e: Exception) {
+            "Le tunnel ne s'est pas ouvert : ${e.message}"
+        }
+        interne.update { it.copy(occupe = null, erreur = erreur) }
+        if (erreur == null) verifier()
+    }
+
+    /**
+     * Ouvre le tunnel en écartant les applis à couper. Android ne dit qu'une fois le tunnel ouvert s'il
+     * bloque Internet hors du VPN : on se fie à sa dernière réponse, puis on rouvre si elle a changé.
+     */
+    private fun monter(conf: Config, serveur: Serveur) {
+        if (interne.value.connecte) reglages.blocage = blocage()
+        do {
+            val ecartees = aEcarter()
+            moteur.setState(
+                this, Tunnel.State.UP, Configs.pour(conf, serveur.ip, reglages.reseauLocal, ecartees.keys)
+            )
+            reglages.blocage = blocage()
+            interne.update { it.copy(blocage = reglages.blocage, coupees = ecartees) }
+        } while (aEcarter() != ecartees)
+    }
+
+    /**
+     * Une appli écartée du VPN n'a plus rien si Android bloque Internet hors du VPN. Sinon elle sort en
+     * direct, l'inverse du but : dans ce cas, on n'écarte personne.
+     */
+    private fun aEcarter() =
+        if (reglages.blocage) Applis.presentes(app, reglages.coupees) else emptyMap()
+
+    /** Quand les applis choisies ou le blocage d'Android ont pu changer. Ne rouvre le tunnel que s'il le faut. */
+    fun ajusterBlocage() = scope.launch {
+        verrou.withLock {
+            val e = interne.value
+            if (!e.connecte || e.serveur == null) return@withLock
+            reglages.blocage = blocage()
+            interne.update { it.copy(blocage = reglages.blocage) }
+            if (aEcarter() == e.coupees) return@withLock
+            if (permanent()) etablir(e.serveur, "Mise à jour des applis coupées…")
+            // Plus permanent : Android vient de fermer le VPN, et la bibliothèque ne l'apprend pas toujours.
+            else runCatching { moteur.setState(this@Vpn, Tunnel.State.DOWN, null) }
         }
     }
 
@@ -243,5 +298,5 @@ object Vpn : Tunnel {
 
     /** Réglages d'Android : VPN permanent, et blocage d'Internet sans VPN. Connus tunnel ouvert. */
     fun permanent() = runCatching { interne.value.connecte && moteur.isAlwaysOn }.getOrDefault(false)
-    fun blocage() = runCatching { interne.value.connecte && moteur.isLockdownEnabled }.getOrDefault(false)
+    private fun blocage() = runCatching { interne.value.connecte && moteur.isLockdownEnabled }.getOrDefault(false)
 }
