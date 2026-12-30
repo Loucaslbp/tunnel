@@ -672,6 +672,8 @@ class EssaiTest {
         fun ferme() = Vpn.etat.value.run { connecte && occupe == null && !local }
         /** Une appli ordinaire, puis une appli coupée : elle ne passe jamais par le VPN. */
         fun verifier(quand: String, ouvert: Boolean) {
+            // Android finit de changer les routes juste après avoir ouvert l'interface.
+            if (ouvert) attendre("$quand, en direct", 10) { joindre("10.0.2.2", 80) == "D" }
             assertEquals(quand, if (ouvert) "A6DA6D" else PAR_LE_VPN, sorties(Cobaye::faire))
             assertEquals("$quand, appli coupée", if (ouvert) EN_DIRECT else "", sorties())
             assertEquals("$quand, par la box", if (ouvert) "" else "MM", nas())
