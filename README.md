@@ -91,6 +91,10 @@ Android : la page t'y emmène.
   services arrête celles de toutes tes applis.
 - Avec ce blocage, le téléphone ne joint plus en direct les appareils de la maison (NAS, domotique,
   Chromecast), même si *Accès au réseau local* est activé.
+- Si tu retires *Bloquer les connexions sans VPN*, tes applis coupées repassent par le VPN, après
+  environ une seconde en direct.
+
+La liste de tes applis reste sur le téléphone.
 
 Cette fonction remplace Rethink, qui bloque aussi les applis. C'est un VPN lui aussi, et Android n'en
 accepte qu'un à la fois : il faut choisir entre les deux.

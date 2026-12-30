@@ -246,7 +246,7 @@ object Vpn : Tunnel {
     private fun aEcarter() =
         if (reglages.blocage) Applis.presentes(app, reglages.coupees) else emptyMap()
 
-    /** Applique les applis choisies et le blocage d'Android, en ne rouvrant le tunnel que si ça change tout ça. */
+    /** Quand les applis choisies ou le blocage d'Android ont pu changer. Ne rouvre le tunnel que s'il le faut. */
     fun ajusterBlocage() = scope.launch {
         verrou.withLock {
             val e = interne.value
