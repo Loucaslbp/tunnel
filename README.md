@@ -65,7 +65,8 @@ lui ([détails](https://developer.android.com/developer-verification)).
 **QR code**. Scanne-le avec Tunnel sur le téléphone.
 
 **Pour un NAS avec Gluetun**, ajoute sa config, choisis le pays et le port réservé sur AirVPN, puis
-**Copier pour Gluetun**.
+**Copier pour Gluetun**. Mets d'abord Gluetun à jour (`docker compose pull gluetun`) : une vieille
+version appelle des serveurs qui n'existent plus.
 
 **Pour ta Freebox**, active son serveur WireGuard (Freebox OS, Paramètres, Serveur VPN), crée un
 utilisateur, télécharge sa config, puis ajoute-la dans l'onglet **Perso**. Par défaut, seul le

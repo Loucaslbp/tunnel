@@ -176,7 +176,8 @@ def faire_gluetun(champs, pays_en, port):
     if port:
         env.append(("FIREWALL_VPN_INPUT_PORTS", port))
     corps = "\n".join(f"      {k}: {json.dumps(v)}" for k, v in env)
-    return ("services:\n  gluetun:\n    image: qmcgaw/gluetun\n    container_name: gluetun\n"
+    return ("# D'abord : docker compose pull gluetun. Une vieille version a de vieilles adresses.\n"
+            "services:\n  gluetun:\n    image: qmcgaw/gluetun\n    container_name: gluetun\n"
             "    cap_add:\n      - NET_ADMIN\n    devices:\n      - /dev/net/tun:/dev/net/tun\n"
             f"    environment:\n{corps}\n    restart: unless-stopped\n")
 
