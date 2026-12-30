@@ -30,11 +30,11 @@ data class Lieu(
                 // fe80::1 et ses pareilles sont choisies à la main : beaucoup de box ont la même.
                 .filter { a -> a.address.slice(8..11).any { it != 0.toByte() } }
                 .minOfOrNull { it.hostAddress!!.substringBefore('%') }
-            val adresses = passerelles.find { it is Inet4Address }?.let { passerelle ->
-                (listOfNotNull(passerelle, l.dhcpServerAddress) + l.dnsServers.filterIsInstance<Inet4Address>())
-                    .joinToString(" ") { it.hostAddress!! }
-            }
-            return Lieu(box, adresses)
+            val passerelle = passerelles.find { it is Inet4Address } ?: return Lieu(box)
+            // L'adresse de tous les iPhone qui partagent leur connexion en IPv4 : ce n'est jamais chez soi.
+            if (passerelle.hostAddress == "172.20.10.1") return Lieu()
+            val autres = listOfNotNull(l.dhcpServerAddress) + l.dnsServers.filterIsInstance<Inet4Address>()
+            return Lieu(box, (listOf(passerelle) + autres).joinToString(" ") { it.hostAddress!! })
         }
 
         /** Reconnu faute de mieux à ses adresses, donc pas à coup sûr. */

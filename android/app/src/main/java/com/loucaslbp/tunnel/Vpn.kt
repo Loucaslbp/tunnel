@@ -323,8 +323,9 @@ object Vpn {
             }
 
             override fun onLinkPropertiesChanged(network: Network, l: LinkProperties) {
-                // Quand Internet tombe, la box n'annonce plus son adresse. On n'a pas bougé pour autant.
-                lu = Lieu.lire(l).let { it.copy(box = it.box ?: lu?.box) }
+                val lieu = Lieu.lire(l)
+                // Quand Internet tombe, la box n'annonce plus son IPv6. Si le reste est pareil, on n'a pas bougé.
+                lu = lieu.copy(box = lieu.box ?: lu?.takeIf { it.adresses == lieu.adresses }?.box)
                 dire()
             }
 

@@ -188,7 +188,7 @@ private const val LIMITES =
         "À l'allumage, tout passe en direct pendant quelques secondes, le temps que Tunnel se connecte. " +
         "« Bloquer les connexions sans VPN » évite ça, mais ton téléphone ne joint alors plus les appareils de " +
         "la maison : NAS, domotique, Chromecast.\n\n" +
-        "Avec « Accès au réseau local », une appli coupée joint encore ces appareils.\n\n" +
+        "Quand « Accès au réseau local » est ouvert, une appli coupée joint encore ces appareils.\n\n" +
         "Ses notifications peuvent encore arriver, car elles passent par les services Google. Couper ces " +
         "services arrête celles de toutes tes applis.\n\n" +
         "Certaines applis vont ensemble pour Android : en couper une coupe les autres."
@@ -280,8 +280,8 @@ fun PageLocal(reglages: Reglages, etat: Etat, fermer: () -> Unit) {
                 ListItem(
                     headlineContent = { Text(nom) },
                     supportingContent = {
-                        val risque = "Sans IPv6, une autre box du même modèle serait prise pour elle. "
-                        Text((if (Lieu.incertain(cle)) risque else "") + "Touche pour renommer.")
+                        val risque = "Sans adresse unique (IPv6), une autre box du même modèle serait prise pour elle."
+                        Text(if (Lieu.incertain(cle)) "$risque Touche pour renommer." else "Touche pour renommer.")
                     },
                     trailingContent = {
                         TextButton(
@@ -314,7 +314,8 @@ private fun CarteLieu(lieu: Lieu?, maisons: Map<String, String>, etat: Etat, ret
         cle in maisons -> "Tu es chez toi$ouvert" to "Réseau reconnu : ${maisons[cle]}."
         else -> "Réseau inconnu$ouvert" to
             "Si tu es chez toi, touche le bouton. Tunnel reconnaîtra ta box les prochaines fois." +
-            if (Lieu.incertain(cle)) " Attention : sans IPv6, une autre du même modèle serait prise pour elle." else ""
+            if (Lieu.incertain(cle)) " Attention : elle n'a pas d'adresse unique (IPv6). Une autre box du même " +
+                "modèle serait prise pour elle." else ""
     }
     val sansTunnel = "\n\nTunnel n'est pas connecté : pour l'instant, tout se joint en direct."
     Carte(titre, if (etat.connecte) texte else texte + sansTunnel) {
