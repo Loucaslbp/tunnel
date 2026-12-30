@@ -22,10 +22,13 @@ import tempfile
 import threading
 import time
 import unicodedata
+import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 
 import gi
@@ -46,6 +49,8 @@ CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "t
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "tunnel"
 ALLUMAGE = CONFIG.parent / f"autostart/{APP_ID}.desktop"  # sa présence = option activée
 MINUTEUR = CONFIG.parent / "systemd/user/tunnel-veille.timer"  # idem
+CLE_API = "compte-airvpn"  # nom de la clé API d'AirVPN dans le trousseau
+CONNEXIONS_MAX = 5  # en même temps, chez AirVPN
 
 PAYS = {
     "at": "Autriche", "au": "Australie", "be": "Belgique", "bg": "Bulgarie", "br": "Brésil",
@@ -238,7 +243,7 @@ def ecrire_prive(chemin, texte):
 def charger_etat():
     """Réglages sans aucun secret : noms des appareils, favoris, dernier serveur."""
     etat = {"appareils": [], "pc": None, "favoris": [], "serveur": None, "maj_auto": True,
-            "coupe_circuit": False, "perso": [], "tri": "conseil"}
+            "coupe_circuit": False, "perso": [], "tri": "conseil", "compte": False}
     chemin = CONFIG / "tunnel.json"
     try:
         etat.update(json.loads(chemin.read_text(encoding="utf-8")))
@@ -349,9 +354,13 @@ class Trousseau:
 
 # ================================================================ Serveurs AirVPN
 
-def api(service, delai=10):
-    req = urllib.request.Request(f"{API}{service}/?format=json",
-                                 headers={"User-Agent": "Tunnel", "Accept-Encoding": "gzip"})
+def api(service, delai=10, cle=None, **options):
+    """Interroge AirVPN. La clé part dans un en-tête, jamais dans l'adresse."""
+    entetes = {"User-Agent": "Tunnel", "Accept-Encoding": "gzip"}
+    if cle:
+        entetes["API-KEY"] = cle
+    req = urllib.request.Request(
+        f"{API}{service}/?{urllib.parse.urlencode({'format': 'json', **options})}", headers=entetes)
     with urllib.request.urlopen(req, timeout=delai) as r:
         flux = gzip.GzipFile(fileobj=r) if r.headers.get("Content-Encoding") == "gzip" else r
         try:
@@ -532,6 +541,72 @@ def verifier_ip():
     return None
 
 
+# ================================================================ Compte AirVPN
+
+def api_compte(service, cle, **options):
+    """Un service réservé au titulaire du compte. Erreur lisible si AirVPN refuse."""
+    try:
+        rep = api(service, cle=cle, **options)
+        # Réussite : {"result": "ok", …}. Échec : {"result": raison} ou {"error": raison}.
+        raison = rep.get("result") or rep.get("error") or "réponse illisible"
+    except urllib.error.HTTPError as e:
+        raison = "Not authorized" if e.code in (401, 403) else f"erreur {e.code}"
+    except (OSError, ValueError, AttributeError):
+        raise Erreur("airvpn.org ne répond pas.") from None
+    if raison == "Not authorized":
+        raise Erreur("AirVPN refuse cette clé. Vérifie qu'elle est bien activée.")
+    if raison != "ok":
+        raise Erreur(f"AirVPN a refusé la demande : {raison}")
+    return rep
+
+
+def lire_compte(cle):
+    return resumer_compte(api_compte("userinfo", cle), api_compte("devices", cle, action="list"),
+                          time.time())
+
+
+def resumer_compte(infos, appareils, maintenant):
+    """{"jours": 1089, "appareils": [...]}, les connectés d'abord."""
+    def nombre(valeur):
+        try:
+            return float(valeur or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def age(objet, champ):
+        """Secondes depuis cette date, qu'AirVPN donne en UTC sous deux formes. None si absente."""
+        quand = nombre(objet.get(f"{champ}_unix"))
+        if not quand:
+            try:
+                quand = datetime.strptime(objet.get(f"{champ}_date") or "", "%Y-%m-%d %H:%M:%S") \
+                    .replace(tzinfo=timezone.utc).timestamp()
+            except (TypeError, ValueError):
+                return None
+        return max(maintenant - quand, 0)
+    connectes = [{
+        "nom": s.get("device_name") or "Appareil sans nom", "serveur": s.get("server_name") or "?",
+        "ville": s.get("server_location") or "", "code": (s.get("server_country_code") or "").lower(),
+        "ip": s.get("vpn_ip") or "", "age": age(s, "connected_since"),
+        # Vu du serveur : ce qu'il écrit est ce que l'appareil reçoit.
+        "recoit": nombre(s.get("speed_write")) * 8 / 1e6,
+        "envoie": nombre(s.get("speed_read")) * 8 / 1e6,
+    } for s in infos.get("sessions") or []]
+    noms = {s["nom"] for s in connectes}
+    eteints = [{"nom": a["name"], "serveur": None, "age": age(a, "vpn_last_to")}
+               for a in appareils.get("devices") or [] if a.get("name") and a["name"] not in noms]
+    eteints.sort(key=lambda a: float("inf") if a["age"] is None else a["age"])
+    jours = (infos.get("user") or {}).get("expiration_days")
+    return {"jours": None if jours is None else int(nombre(jours)), "appareils": connectes + eteints}
+
+
+def ecrire_duree(secondes):
+    for taille, un, plusieurs in ((86400, "jour", "jours"), (3600, "h", "h"), (60, "min", "min")):
+        if secondes >= taille:
+            n = int(secondes // taille)
+            return f"{n} {un if n == 1 else plusieurs}"
+    return "moins d'une minute"
+
+
 # ================================================================ NetworkManager
 
 class Reseau:
@@ -609,6 +684,13 @@ class Reseau:
                 sorties += [(r.get_metric(), d.get_iface()) for r in ip4.get_routes()
                             if r.get_prefix() == 0]
         return min(sorties)[1] if sorties else None
+
+    def adresse(self):
+        """Notre adresse dans le tunnel d'AirVPN, ou None."""
+        for d in self.client.get_devices():
+            if d.get_iface() == self.INTERFACE and d.get_ip4_config():
+                return next((a.get_address() for a in d.get_ip4_config().get_addresses()), None)
+        return None
 
     def deja_sur(self, reseaux):
         """Le PC est-il déjà dans un de ces réseaux, hors tunnels ? Renvoie lequel, ou None."""
@@ -965,6 +1047,10 @@ class Fenetre(Adw.ApplicationWindow):
         except Erreur as e:
             GLib.idle_add(lambda m=str(e): self.alerte("Réseau indisponible", m))
         self.dessiner_appareils()
+        self.lecture_compte = False
+        self.dessiner_compte()
+        self.pile.connect("notify::visible-child-name", lambda *_: self.lire_le_compte())
+        GLib.timeout_add_seconds(15, self.lire_le_compte)
         self.reseau_change()
         if mode != "veille":
             self.actualiser(discret=bool(mode))
@@ -1609,6 +1695,10 @@ class Fenetre(Adw.ApplicationWindow):
     # ---------------------------------------------------------------- Onglet « Appareils »
 
     def _page_appareils(self):
+        self.compte = None      # dernier état connu du compte AirVPN
+        self.groupe_compte = Adw.PreferencesGroup(title="Qui utilise ton compte")
+        self.liste_compte = boite_liste()
+        self.groupe_compte.add(self.liste_compte)
         aide = Gtk.Label(label="Une config par machine : crée un appareil par machine sur AirVPN, "
                                "génère son .conf (Linux, WireGuard), puis ajoute-le ici.",
                          wrap=True, xalign=0, css_classes=["dim-label"])
@@ -1618,7 +1708,7 @@ class Fenetre(Adw.ApplicationWindow):
         plus.connect("clicked", lambda *_: self.ajouter("NAS" if self.appareil_pc() else "PCP"))
         site = Gtk.LinkButton(uri="https://airvpn.org/generator/", halign=Gtk.Align.CENTER,
                               label="Créer une config sur AirVPN")
-        return page_defilante(16, aide, self.appareils, plus, site)
+        return page_defilante(16, aide, self.appareils, plus, site, self.groupe_compte)
 
     def dessiner_appareils(self):
         self.appareils.remove_all()
@@ -1633,6 +1723,118 @@ class Fenetre(Adw.ApplicationWindow):
             l.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
             l.connect("activated", lambda *_, a=a: self.exporter(a))
             self.appareils.append(l)
+
+    # ---- Qui utilise le compte AirVPN
+
+    def dessiner_compte(self, erreur=None):
+        self.liste_compte.remove_all()
+        cle = self.etat["compte"]
+        self.groupe_compte.set_header_suffix(bouton(
+            "edit-clear-all-symbolic", "Retirer la clé API", self.retirer_cle) if cle else None)
+        if not cle:
+            self.groupe_compte.set_description(None)
+            l = Adw.ActionRow(title="Voir les appareils connectés", activatable=True,
+                              subtitle="Leur serveur, leur débit, et tes jours d'abonnement restants")
+            l.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            l.connect("activated", lambda *_: self.demander_cle())
+            return self.liste_compte.append(l)
+        self.liste_compte.set_visible(self.compte is not None)
+        if not self.compte:
+            return self.groupe_compte.set_description(erreur or "Lecture en cours…")
+        appareils, jours = self.compte["appareils"], self.compte["jours"]
+        n = sum(1 for a in appareils if a["serveur"])
+        reste = "" if jours is None else f" Abonnement : encore {jours} jour{'s' if jours > 1 else ''}."
+        self.groupe_compte.set_description(
+            erreur or f"{n} connexion{'s' if n > 1 else ''} sur {CONNEXIONS_MAX}.{reste}")
+        ici = self.reseau.adresse() if self.reseau else None
+        for a in appareils:
+            moi = a["serveur"] and ici in re.split(r"[^\d.]+", a["ip"])
+            l = Adw.ActionRow(title=GLib.markup_escape_text(a["nom"] + (" (ce PC)" if moi else "")),
+                              subtitle=GLib.markup_escape_text(self.detail_compte(a)))
+            l.add_prefix(Gtk.Label(label=drapeau(a["code"]) if a["serveur"] and a["code"] else "💤",
+                                   css_classes=["title-2"]))
+            if a["serveur"] and not moi:
+                l.add_suffix(bouton("system-shutdown-symbolic", f"Déconnecter {a['nom']}",
+                                    lambda a=a: self.couper_appareil(a)))
+            self.liste_compte.append(l)
+
+    @staticmethod
+    def detail_compte(a):
+        if not a["serveur"]:
+            return "Jamais connecté" if a["age"] is None else f"Vu il y a {ecrire_duree(a['age'])}"
+        depuis = "" if a["age"] is None else f"Depuis {ecrire_duree(a['age'])}, "
+        debits = f"↓ {a['recoit']:.1f}  ↑ {a['envoie']:.1f} Mbit/s".replace(".", ",")
+        ou = ", ".join(x for x in (PAYS.get(a["code"]), a["ville"]) if x)
+        return f"{ou} ({a['serveur']})\n{depuis}{debits}"
+
+    def demander_cle(self):
+        champ = Adw.PasswordEntryRow(title="Clé API")
+        liste = boite_liste()
+        liste.append(champ)
+        boite = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        boite.append(Gtk.LinkButton(uri="https://airvpn.org/apisettings/",
+                                    label="Créer une clé sur AirVPN"))
+        boite.append(liste)
+        d = self.demander("Clé API d'AirVPN", "Sur AirVPN, crée une clé et active-la, puis colle-la "
+                          "ici. Elle donne accès à ton compte : elle reste dans le trousseau chiffré "
+                          "de ce PC.",
+                          "Enregistrer", lambda: self.ranger_cle(champ.get_text().strip()), boite,
+                          pret=False)
+        champ.connect("changed", lambda *_: d.set_response_enabled(
+            "oui", bool(champ.get_text().strip())))
+
+    def ranger_cle(self, cle):
+        def essayer():
+            compte = lire_compte(cle)  # une clé refusée n'est pas gardée
+            Trousseau.ranger(CLE_API, "compte AirVPN", {"cle": cle})
+            return compte
+
+        def fini(compte, err):
+            if err:
+                return self.alerte("Clé non enregistrée", err)
+            self.compte, self.etat["compte"] = compte, True
+            self.sauver()
+            self.dessiner_compte()
+        en_fond(essayer, fini)
+
+    def retirer_cle(self):
+        def oui():
+            def fini(_res, err):
+                if err:
+                    return self.alerte("Clé non retirée", err)
+                self.compte, self.etat["compte"] = None, False
+                self.sauver()
+                self.dessiner_compte()
+            en_fond(lambda: Trousseau.effacer(CLE_API), fini)
+        self.demander("Retirer la clé API ?", "Elle est effacée de ce PC. Pour qu'elle ne marche plus "
+                      "du tout, supprime-la aussi sur AirVPN.", "Retirer", oui, danger=True)
+
+    def lire_le_compte(self):
+        """Toutes les 15 secondes, tant que l'onglet est sous les yeux."""
+        visible = self.is_active() and self.pile.get_visible_child_name() == "appareils"
+        if self.etat["compte"] and visible and not self.lecture_compte:
+            self.lecture_compte = True
+
+            def fini(compte, err):
+                self.lecture_compte = False
+                if self.etat["compte"]:
+                    self.compte = compte or self.compte
+                    self.dessiner_compte(err)
+            en_fond(lambda: lire_compte(Trousseau.lire(CLE_API)["cle"]), fini)
+        return True
+
+    def couper_appareil(self, a):
+        def oui():
+            def fini(_res, err):
+                if err:
+                    return self.alerte("Appareil non déconnecté", err)
+                self.dire(f"{a['nom']} est déconnecté.")
+                self.lire_le_compte()
+            en_fond(lambda: api_compte("disconnect", Trousseau.lire(CLE_API)["cle"],
+                                       device=a["nom"]), fini)
+        self.demander(f"Déconnecter {a['nom']} ?", "Il peut revenir s'il est réglé pour se reconnecter "
+                      "tout seul. Pour le bloquer vraiment, renouvelle sa clé sur AirVPN.",
+                      "Déconnecter", oui, danger=True)
 
     def ajouter(self, propose, pour_pc=False):
         self.choisir_conf("Choisis le fichier d'AirVPN", lire_conf,
