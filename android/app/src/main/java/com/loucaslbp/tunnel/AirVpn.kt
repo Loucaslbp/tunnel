@@ -63,6 +63,7 @@ fun telecharger(url: String, maxi: Long, sortie: OutputStream, delai: Int = 15_0
     c.connectTimeout = delai
     c.readTimeout = delai
     c.setRequestProperty("User-Agent", "Tunnel")
+    c.setRequestProperty("Connection", "close") // gardée, une connexion d'avant le VPN ne passerait pas par lui
     cle?.let { c.setRequestProperty("API-KEY", it) }
     try {
         if (c.responseCode != 200) throw ReponseHttp(c.responseCode)
