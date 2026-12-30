@@ -1092,7 +1092,9 @@ def maison():
         if p is None or fenetre_ouverte() or time.monotonic() - debut > patience:
             return 1 if erreur else 0
         lieu = ici and (adresse_mac(*ici[:2]), bool(reseau.deja_sur(p["reseaux"])))
-        if lieu in (None, (None, True)) or reseau.client.get_activating_connection():
+        # get_activating_connection() ne convient pas : elle rend AirVPN tant qu'il est connecté.
+        if lieu in (None, (None, True)) or any(ac.get_state() == NM.ActiveConnectionState.ACTIVATING
+                                               for ac in reseau.client.get_active_connections()):
             continue  # un réseau arrive peut-être
         action = decider_acces(p, lieu, reseau_regle())
         if action is None or (reseau.perso() or (p["nom"],))[0] != p["nom"]:
