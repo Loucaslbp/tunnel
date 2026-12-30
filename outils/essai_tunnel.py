@@ -407,6 +407,7 @@ LIEUX = {"cafe": ("198.51.100.2", "198.51.100.1", "02:00:00:00:00:0c"),
          "maison": ("192.168.77.50", "192.168.77.1", "02:00:00:00:00:0a"),
          "parents": ("192.168.77.51", "192.168.77.1", "02:00:00:00:00:0b")}
 # Le voisinage n'est pas une fuite. Le port 9 : le paquet vide qui fait répondre la box.
+# Et la box du lieu fait du NAT, comme une vraie : la Freebox ne voit jamais les adresses d'ici.
 sh("""ip -n net addr add 192.168.77.1/24 dev pc; ip -n net addr add 192.168.77.10/24 dev pc
 nmcli device set wan0 managed yes
 ip netns exec net nft -f -""", """
@@ -414,7 +415,12 @@ add counter inet sonde box
 insert rule inet sonde c iifname "pc" ip daddr { 192.168.77.0/24, 224.0.0.0/4 } accept
 insert rule inet sonde c iifname "pc" udp dport 9 ip daddr { 198.51.100.1, 192.168.77.1 } \
     counter name box accept
-""")
+table ip nat {
+  chain p {
+    type nat hook postrouting priority 100;
+    oifname "versBox" masquerade
+  }
+}""")
 for nom, adresse in (("L", MAISON), ("B", "192.168.77.1")):  # un appareil local ; la box et son DNS
     subprocess.Popen(["ip", "netns", "exec", "net", sys.executable,
                       str(Path(__file__).with_name("faux_serveur.py")), nom, adresse, "192.168.77."])
