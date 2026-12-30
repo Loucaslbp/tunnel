@@ -150,7 +150,8 @@ rien ne sort en clair. Sur Linux, tout est bloqué pendant un changement de pays
   ne passent pas encore par le VPN.
 - Sur Android, c'est le système qui s'en charge : **Réglages > Démarrer avec le téléphone** ouvre le
   bon écran. *VPN permanent* connecte dès l'allumage, au serveur recommandé. *Bloquer les connexions
-  sans VPN* ne laisse rien passer pendant un changement de pays.
+  sans VPN* ne laisse rien passer pendant un changement de pays. Si un autre VPN prend la place de
+  Tunnel, l'app affiche « Non protégé » et ne la reprend pas toute seule.
 
 **Les mises à jour.** Chaque version est signée. Sur Linux, la signature est revérifiée à chaque
 ouverture, et une version modifiée sur le disque n'est jamais lancée. Une version qui plante deux
