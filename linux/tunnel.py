@@ -1179,6 +1179,8 @@ class Fenetre(Adw.ApplicationWindow):
         self.apres_mesure = []  # à appeler quand elle est finie
         self.evites = {}        # nom du serveur sans réponse : heure de l'échec
         self.muet = False       # le serveur perso connecté n'a pas répondu
+        self.lieu = None        # où est le PC, pour l'accès automatique (voir chez_soi)
+        self.attente = 0        # minuteur avant de regarder le réseau
         self.discret = bool(mode)  # lancé à l'allumage ou par le minuteur, sans fenêtre
         self.apres_verif = None  # à appeler une fois la connexion vérifiée
         self.maj_en_cours = False
@@ -1224,6 +1226,8 @@ class Fenetre(Adw.ApplicationWindow):
             self.actualiser(discret=bool(mode))
             if self.etat["maj_auto"]:
                 self.chercher_maj()
+        self.cartes = Gio.File.new_for_path(CARTES).monitor_directory(0, None)
+        self.cartes.connect("changed", lambda *_: self.suivre_maison(2))
         self.connect("notify::is-active", lambda *_: self._revient())
         GLib.timeout_add_seconds(300, self._toutes_les_5_min)
         GLib.timeout_add_seconds(900, lambda: self.veiller() or True)
@@ -1779,6 +1783,7 @@ class Fenetre(Adw.ApplicationWindow):
         """Affiche la fenêtre. À partir de là, plus question de se retirer tout seul."""
         self.discret = False
         self.present()
+        self.suivre_maison()
 
     def prevenir(self, titre, texte):
         if self.is_active():
@@ -2265,6 +2270,11 @@ class Fenetre(Adw.ApplicationWindow):
         for p in self.etat["perso"]:
             connecte = actif[0] == p["nom"]
             ou = "Tout le trafic" if p["tout"] else f"Réseau {', '.join(p['reseaux'])}"
+            auto = p.get("auto") and self.lieu
+            if auto and not connecte:
+                ou = {True: "Chez toi, rien à ouvrir", None: "Fermé, en attente de ta réponse",
+                      False: "Un instant…" if self.occupe else "Fermé sur ce réseau"}[
+                          chez_soi(p, self.lieu)]
             etat = "" if not connecte else "Ne répond pas. " if self.muet else "Connecté. "
             l = Adw.ActionRow(title=GLib.markup_escape_text(p["nom"]), subtitle=etat + ou)
             l.add_prefix(Gtk.Image(icon_name="user-home-symbolic", css_classes=(
@@ -2279,18 +2289,100 @@ class Fenetre(Adw.ApplicationWindow):
             l.add_suffix(inter)
             l.set_activatable_widget(inter)
             self.persos.append(l)
+            if auto and self.lieu[0] and self.lieu[1]:
+                self.persos.append(self._question(p))
+
+    def _question(self, p):
+        """La réponse reste affichée : elle se corrige d'un clic."""
+        l = Adw.ActionRow(title="Es-tu chez toi en ce moment ?")
+        choix = Gtk.Box(css_classes=["linked"], valign=Gtk.Align.CENTER, sensitive=not self.occupe)
+        b, connue = None, chez_soi(p, self.lieu)
+        for texte, reponse in (("Oui", True), ("Non", False)):
+            b = Gtk.ToggleButton(label=texte, group=b, active=connue is reponse)
+            b.connect("toggled", lambda b, r=reponse: b.get_active() and self.repondre(p, r))
+            choix.append(b)
+        l.add_suffix(choix)
+        return l
+
+    def repondre(self, p, reponse):
+        p.setdefault("lieux", {})[self.lieu[0]] = reponse
+        self.sauver()
+        self.get_application().withdraw_notification("maison")
+        REGLE.write_text("")
+        self.suivre_maison()
+
+    def suivre_maison(self, delai=0):
+        """Ouvre ou ferme l'accès automatique selon le réseau, une fois celui-ci calme."""
+        if self.attente:
+            GLib.source_remove(self.attente)
+        self.attente = GLib.timeout_add(delai * 1000, self._voir_reseau)
+
+    def _voir_reseau(self):
+        self.attente = 0
+        p = acces_auto(self.etat)
+        if p is None or self.discret or self.reseau is None:
+            return
+        ici, memes = self.reseau.passerelle(), bool(self.reseau.deja_sur(p["reseaux"]))
+
+        def vu(mac, _err):
+            if self.occupe:
+                return self.suivre_maison(2)
+            if p is not acces_auto(self.etat):
+                return
+            avant, self.lieu = self.lieu, ici and (mac, memes)
+            action = decider_acces(p, self.lieu, reseau_regle())
+            if (self.reseau.perso() or (p["nom"],))[0] != p["nom"]:
+                action = None  # un autre serveur a été ouvert à la main
+            question = self.lieu is not None and chez_soi(p, self.lieu) is None
+            self.pile.get_page(self.pile.get_child_by_name("perso")).set_needs_attention(question)
+            if question and self.lieu != avant:
+                self.pile.set_visible_child_name("perso")
+            if action:
+                REGLE.write_text(str(mac))
+            if action == "demander" and mac not in p.setdefault("lieux", {}):
+                p["lieux"][mac] = None  # question posée, pas encore de réponse
+                self.sauver()
+                if not self.is_active():
+                    self.get_application().send_notification("maison", avis_maison())
+            if action == "ouvrir":
+                self.connecter_perso(p, seul=True)
+            elif action and self.perso_actif(p):
+                self.occuper(f"Déconnexion de {p['nom']}…")
+                self.reseau.deconnecter_perso(self.action_finie)
+            else:
+                self.dessiner_perso()
+        en_fond(lambda: ici and adresse_mac(*ici[:2]), vu)
+
+    def _regler_auto(self, p, auto):
+        """Un seul serveur à la fois s'ouvre tout seul : l'activer ici le désactive ailleurs."""
+        for x in self.etat["perso"]:
+            x["auto"] = auto if x is p else x.get("auto", False) and not auto
+        besoin = acces_auto(self.etat) is not None
+        try:
+            if besoin != GUETTEUR.exists():
+                regler_maison(besoin)
+        except (Erreur, OSError) as e:
+            p["auto"] = False
+            self.alerte("Option non modifiée", str(e))
+        if auto:
+            REGLE.write_text("")
+        self.sauver()
+        self.dessiner_perso()
+        self.suivre_maison()
 
     def _fiche_perso(self, titre, p, dns, suite, fichier=False):
-        """Boîte de réglages. suite(nom, réseaux, tout, effacer le fichier ?) à la validation."""
+        """Réglages, puis suite(nom, réseaux, tout, automatique, effacer le fichier ?)."""
         nom = Adw.EntryRow(title="Nom", text=p["nom"])
         reseaux = Adw.EntryRow(title="Réseau à joindre", text=", ".join(p["reseaux"]))
         tout = Adw.SwitchRow(title="Tout faire passer par ce serveur", active=p["tout"] and dns,
                              subtitle="Remplace AirVPN" if dns
                              else "Impossible : le fichier n'indique pas de DNS", sensitive=dns)
+        auto = Adw.SwitchRow(title="Automatique", active=p.get("auto", False),
+                             subtitle="Ouvert ailleurs, fermé chez toi")
         efface = Adw.SwitchRow(title="Supprimer le fichier d'origine",
                                subtitle="Il contient ta clé en clair")
         liste = boite_liste()
-        for l in (nom, reseaux, tout, *([efface] if fichier else [])):
+        for l in (nom, reseaux, auto, tout, *([efface] if fichier else [])):
             liste.append(l)
 
         def pret():
@@ -2300,10 +2392,11 @@ class Fenetre(Adw.ApplicationWindow):
                 and (tout.get_active() or lire_reseaux(reseaux.get_text()) is not None)
         d = self.demander(titre, None, "Enregistrer", lambda: suite(
             nom.get_text().strip(), lire_reseaux(reseaux.get_text()) or [], tout.get_active(),
-            efface.get_active()), liste, pret=pret())
+            auto.get_active() and not tout.get_active(), efface.get_active()), liste, pret=pret())
 
         def change(*_):
-            reseaux.set_sensitive(not tout.get_active())
+            for l in (reseaux, auto):
+                l.set_sensitive(not tout.get_active())
             d.set_response_enabled("oui", pret())
         nom.connect("changed", change)
         reseaux.connect("changed", change)
@@ -2318,7 +2411,7 @@ class Fenetre(Adw.ApplicationWindow):
         propose = {"nom": "Freebox" if all(x["nom"] != "Freebox" for x in self.etat["perso"])
                    else "Maison", "reseaux": champs["reseaux"] or ["192.168.1.0/24"], "tout": False}
 
-        def ajouter(nom, reseaux, tout, effacer):
+        def ajouter(nom, reseaux, tout, auto, effacer):
             p = {"id": uuid.uuid4().hex, "nom": nom, "cle_publique": publique,
                  "reseaux": reseaux, "tout": tout, "dns": bool(champs["dns"])}
 
@@ -2326,9 +2419,8 @@ class Fenetre(Adw.ApplicationWindow):
                 if err:
                     return self.alerte("Clé non enregistrée", err)
                 self.etat["perso"].append(p)
-                self.sauver()
+                self._regler_auto(p, auto)
                 reste = self.effacer_fichier(chemin) if effacer else ""
-                self.dessiner_perso()
                 self.dire(f"{nom} est enregistré.{reste}")
             en_fond(lambda: Trousseau.ranger(p["id"], nom, champs), range_)
         self._fiche_perso("Nouveau serveur", propose, bool(champs["dns"]), ajouter, fichier=True)
@@ -2337,10 +2429,9 @@ class Fenetre(Adw.ApplicationWindow):
         if self.perso_actif(p):
             return self.dire(f"Déconnecte {p['nom']} avant de le modifier.")
 
-        def modifier(nom, reseaux, tout, _efface):
+        def modifier(nom, reseaux, tout, auto, _efface):
             p.update(nom=nom, reseaux=reseaux or p["reseaux"], tout=tout)
-            self.sauver()
-            self.dessiner_perso()
+            self._regler_auto(p, auto)
         self._fiche_perso(f"Régler {p['nom']}", p, p["dns"], modifier)
 
     def perso_actif(self, p):
@@ -2356,8 +2447,7 @@ class Fenetre(Adw.ApplicationWindow):
                 if err:
                     return self.alerte("Suppression impossible", err)
                 self.etat["perso"].remove(p)
-                self.sauver()
-                self.dessiner_perso()
+                self._regler_auto(p, False)
             en_fond(lambda: Trousseau.effacer(p["id"]), efface)
         self.demander(f"Supprimer {p['nom']} ?", "Sa clé est effacée de ce PC. Le serveur, lui, "
                       "n'est pas modifié.", "Supprimer", oui, danger=True)
@@ -2365,6 +2455,10 @@ class Fenetre(Adw.ApplicationWindow):
     def basculer_perso(self, p, voulu):
         if self.occupe or voulu == self.perso_actif(p):
             return
+        if p.get("auto") and self.lieu:
+            REGLE.write_text(str(self.lieu[0]))  # choisi à la main, jusqu'au prochain réseau
+            if voulu and chez_soi(p, self.lieu) is False:
+                return self.connecter_perso(p, seul=True)
         if not voulu:
             self.occuper(f"Déconnexion de {p['nom']}…")
             return self.reseau.deconnecter_perso(self.action_finie)
@@ -2377,21 +2471,32 @@ class Fenetre(Adw.ApplicationWindow):
                       "couper l'accès à tes appareils.", "Connecter quand même",
                       lambda: self.connecter_perso(p))
 
-    def connecter_perso(self, p):
+    def connecter_perso(self, p, seul=False):
+        """seul : l'accès automatique. Un échec se dit alors sans ouvrir de fenêtre."""
         self.occuper(f"Connexion à {p['nom']}…")
         self.muet = False
+        discret = seul and not self.is_active()  # personne devant : ne pas demander de mot de passe
 
         def cle_lue(champs, err):
-            if err:
-                return self.action_finie(err)
+            if err or champs is None:
+                REGLE.write_text("")  # à refaire plus tard
+                return finir(err)
             try:
-                self.reseau.connecter_perso(champs, p["nom"], p["reseaux"], p["tout"],
-                                            self.etat["coupe_circuit"], ouvert)
+                if seul:
+                    self.reseau.ouvrir_acces(champs, p, ouvert)
+                else:
+                    self.reseau.connecter_perso(champs, p["nom"], p["reseaux"], p["tout"],
+                                                self.etat["coupe_circuit"], ouvert)
             except Erreur as e:
-                self.action_finie(str(e))
+                finir(str(e))
+
+        def finir(erreur):
+            self.action_finie(None if seul else erreur)
+            if seul and erreur:
+                self.dire(erreur)
 
         def ouvert(erreur):
-            self.action_finie(erreur)
+            finir(erreur)
             if not erreur:
                 en_fond(Reseau.perso_repond, repond)
 
@@ -2400,7 +2505,8 @@ class Fenetre(Adw.ApplicationWindow):
                 self.muet = True
                 self.dire(f"{p['nom']} ne répond pas. Vérifie qu'il est allumé et accessible.")
             self.dessiner_perso()
-        en_fond(lambda: Trousseau.lire(p["id"]), cle_lue)
+        en_fond(lambda: None if discret and Trousseau.verrouille(p["id"])
+                else Trousseau.lire(p["id"]), cle_lue)
 
 
 class Appli(Adw.Application):
@@ -2425,6 +2531,13 @@ class Appli(Adw.Application):
 def lancer():
     GLib.set_prgname(APP_ID)
     GLib.set_application_name("Tunnel")
+    if "--maison" in sys.argv[1:]:
+        lanceur.demarrage_ok()  # un arrêt du PC en plein travail n'est pas un plantage
+        try:
+            return maison()
+        except Exception as e:  # noqa: BLE001 - en fond, un échec ne met pas la version de côté
+            print(f"Tunnel : {e}", file=sys.stderr)
+            return 1
     mode = next((m for m in ("allumage", "veille") if f"--{m}" in sys.argv[1:]), None)
     appli = Appli(mode)
     if mode == "veille":
@@ -2437,16 +2550,9 @@ def lancer():
     resultat = appli.run(None)
     if appli.fenetre and appli.fenetre.relancer:
         return lanceur.RELANCER
-    return resultat
-    if "--maison" in sys.argv[1:]:
-        lanceur.demarrage_ok()  # un arrêt du PC en plein travail n'est pas un plantage
-        try:
-            return maison()
-        except Exception as e:  # noqa: BLE001 - en fond, un échec ne met pas la version de côté
-            print(f"Tunnel : {e}", file=sys.stderr)
-            return 1
     if appli.fenetre and GUETTEUR.exists():
         try:  # la fenêtre suivait le réseau, systemd prend le relais
             systemctl("start", "--no-block", GUETTEUR.with_suffix(".service").name)
         except Erreur:
             pass
+    return resultat
