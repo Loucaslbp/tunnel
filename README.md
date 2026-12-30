@@ -11,6 +11,8 @@ app claire, et prépare aussi les configs de tes autres machines (NAS, télépho
 - **Le meilleur serveur est choisi pour toi**, selon la distance et la place libre
   ([comment](#comment-le-meilleur-serveur-est-choisi)). Tu peux aussi trier par débit, charge ou ping.
 - **Tes propres serveurs** : l'accès à ta maison par ta Freebox, en même temps qu'AirVPN (Linux).
+- **L'accès à ta maison s'ouvre tout seul** quand tu es ailleurs et se ferme chez toi, si tu l'actives
+  (Linux).
 - **Connexion à l'allumage**, du PC comme du téléphone, si tu l'actives.
 - **Change de serveur s'il sature**, si tu l'actives : vérification toutes les 15 minutes.
 - **Qui utilise ton compte** : les appareils connectés, leur serveur, leur débit, et un bouton pour
@@ -66,6 +68,12 @@ lui ([détails](https://developer.android.com/developer-verification)).
 utilisateur, télécharge sa config, puis ajoute-la dans l'onglet **Perso**. Par défaut, seul le
 réseau de la maison passe par là. Un réglage permet d'y faire passer tout le trafic.
 
+**Pour que cet accès s'ouvre tout seul**, clique sur le crayon du serveur dans l'onglet **Perso** et
+active **Automatique**. Il s'ouvre quand tu es ailleurs et se ferme chez toi, même si Tunnel est
+fermé. Presque toutes les box utilisent les mêmes adresses : sur un réseau qui ressemble au tien,
+Tunnel te demande une seule fois si tu es chez toi. Si tu coupes l'accès à la main, il reste fermé
+jusqu'au prochain réseau.
+
 **Pour voir qui utilise ton compte**, crée une clé API sur
 [AirVPN](https://airvpn.org/apisettings/), active-la, puis colle-la en bas de l'onglet **Appareils**
 du PC, ou dans **Réglages > Ton compte AirVPN** sur le téléphone. Elle donne accès à ton compte : ne
@@ -109,6 +117,9 @@ changement coupe les connexions en cours. Il laisse finir les gros téléchargem
 passes bien par eux) et `github.com` (mises à jour). Pas de compte, pas de pistage, pas de serveur
 à nous. Une fois connecté, seul le ping passe à côté du VPN : trois petits paquets vides par ville,
 vers les serveurs d'AirVPN et personne d'autre.
+
+**Où tu es.** Avec l'accès automatique à la maison, Tunnel reconnaît la box du lieu à son adresse
+matérielle, quitte à lui envoyer un paquet vide. Il la note sur ce PC et ne la donne à personne.
 
 **Tes clés**, clé API comprise. Sur Linux, elles sont dans le trousseau chiffré du système. Pendant la
 connexion, NetworkManager garde celles du VPN en mémoire vive, jamais sur le disque. Sur Android,

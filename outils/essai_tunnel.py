@@ -4,6 +4,8 @@
 Monte un petit Internet de poche : deux serveurs WireGuard (A et B, même clé, comme chez
 AirVPN) et une sonde qui compte tout ce qui sort du PC hors du tunnel.
 """
+import os
+import re
 import socket
 import subprocess
 import sys
@@ -11,6 +13,9 @@ import threading
 import time
 from pathlib import Path
 
+SESSION = Path("/run/user/0")
+SESSION.mkdir(parents=True, exist_ok=True, mode=0o700)
+os.environ["XDG_RUNTIME_DIR"] = str(SESSION)
 INSTALLE = "/usr/share/tunnel-vpn"
 sys.path.insert(0, INSTALLE)
 import tunnel as T  # noqa: E402
@@ -208,9 +213,13 @@ if DNS == "systemd-resolved":
     Path("/etc/resolv.conf").write_text("nameserver 127.0.0.53\n")
 Path("/etc/NetworkManager/conf.d").mkdir(parents=True, exist_ok=True)
 Path("/etc/NetworkManager/conf.d/essai.conf").write_text(
-    f"[main]\nplugins=keyfile\nauth-polkit=false\ndns={DNS}\nrc-manager=file\n[device-essai]\n"
-    "match-device=interface-name:wan0,interface-name:eth0\nmanaged=0\n")
-subprocess.Popen("NetworkManager --debug --log-level=INFO >/tmp/nm.log 2>&1", shell=True)
+    f"[main]\nplugins=keyfile\nauth-polkit=false\ndns={DNS}\nrc-manager=file\nno-auto-default=*\n"
+    # Son propre contrôle de connexion sort par la carte, à côté du VPN : la sonde le compterait.
+    "[connectivity]\nenabled=false\n"
+    "[device-essai]\nmatch-device=interface-name:wan0,interface-name:eth0\nmanaged=0\n")
+# /sys en lecture seule : sans udev ici, NetworkManager refuserait sinon de gérer une carte.
+subprocess.Popen(["unshare", "-m", "sh", "-c", "mount -o remount,ro,bind /sys; "
+                  "exec NetworkManager --debug --log-level=INFO >/tmp/nm.log 2>&1"])
 for _ in range(50):
     if subprocess.run("nmcli general status", shell=True, capture_output=True).returncode == 0:
         break
@@ -391,11 +400,177 @@ boucle.run()
 ok(reseau.bloque() and fuites() == 0, "arrêté de l'extérieur : bloqué, sans fuite")
 faire(reseau.deconnecter)
 ok(not reseau.bloque() and not Path("/sys/class/net/tunnel-garde").exists(), "Internet débloqué")
+
+# ---------------------------------------------------------------- L'accès à la maison, tout seul
+
+print("Trois réseaux au bout du même câble, dont deux avec les mêmes adresses", flush=True)
+PERSO = Path("/sys/class/net/tunnel-perso")
+LIEUX = {"cafe": ("198.51.100.2", "198.51.100.1", "02:00:00:00:00:0c"),
+         "maison": ("192.168.77.50", "192.168.77.1", "02:00:00:00:00:0a"),
+         "parents": ("192.168.77.51", "192.168.77.1", "02:00:00:00:00:0b")}
+# Le voisinage n'est pas une fuite. Le port 9 : le paquet vide qui fait répondre la box.
+# Et la box du lieu fait du NAT, comme une vraie : la Freebox ne voit jamais les adresses d'ici.
+sh("""ip -n net addr add 192.168.77.1/24 dev pc; ip -n net addr add 192.168.77.10/24 dev pc
+nmcli device set wan0 managed yes
+ip netns exec net nft -f -""", """
+add counter inet sonde box
+insert rule inet sonde c iifname "pc" ip daddr { 192.168.77.0/24, 224.0.0.0/4 } accept
+insert rule inet sonde c iifname "pc" ip6 daddr ff00::/8 accept
+insert rule inet sonde c iifname "pc" udp dport 9 ip daddr { 198.51.100.1, 192.168.77.1 } \
+    counter name box accept
+table ip nat {
+  chain p {
+    type nat hook postrouting priority 100;
+    oifname "versBox" masquerade
+  }
+}""")
+for nom, adresse in (("L", MAISON), ("B", "192.168.77.1")):  # un appareil local ; la box et son DNS
+    subprocess.Popen(["ip", "netns", "exec", "net", sys.executable,
+                      str(Path(__file__).with_name("faux_serveur.py")), nom, adresse, "192.168.77."])
+for nom, (adresse, routeur, _) in LIEUX.items():
+    sh(f"nmcli connection add type ethernet ifname wan0 con-name {nom} autoconnect no "
+       f"ipv4.method manual ipv4.addresses {adresse}/24 ipv4.gateway {routeur} ipv4.dns {routeur} "
+       "ipv6.method manual ipv6.addresses 2001:db8:1::2/64 ipv6.gateway 2001:db8:1::1")
+
+
+def aller(nom):
+    global ici
+    ici = LIEUX[nom][2]
+    sh(f"ip -n net link set pc down; ip -n net link set pc address {LIEUX[nom][2]} up; "
+       f"ip -n net -6 addr replace 2001:db8:1::1/64 dev pc nodad; nmcli connection up {nom}")
+
+
+def remous(commande):
+    """Ce qu'un utilisateur normal voit bouger dans le dossier que surveille Tunnel."""
+    guet = subprocess.Popen(["runuser", "-u", "nobody", "--", sys.executable, "-c", f"""if 1:
+        from gi.repository import Gio, GLib
+        boucle, vus = GLib.MainLoop(), []
+        dossier = Gio.File.new_for_path("{T.CARTES}").monitor_directory(0, None)
+        dossier.connect("changed", lambda *a: vus.append(a))
+        GLib.timeout_add(7000, boucle.quit); boucle.run(); print(len(vus))"""],
+                            stdout=subprocess.PIPE, text=True)
+    time.sleep(2)
+    sh(commande)
+    return int(guet.communicate()[0])
+
+
+aller("cafe")
+vus = [remous(c) for c in ("true", "nmcli connection down cafe", "nmcli connection up cafe")]
+ok(vus[0] == 0 and min(vus[1:]) > 0, f"le dossier ne bouge que si le réseau change : {vus}")
+
+os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={SESSION}/bus-essai"
+sh(f"dbus-daemon --session --fork --address=unix:path={SESSION}/bus-essai")
+# Il abandonne ses droits de root, sans lesquels /root est en lecture seule sur Fedora.
+sh("mkdir -p ~/.local/share/keyrings; "
+   "gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1", "motdepasse")
+time.sleep(1)
+T.Trousseau.ranger("box", "Freebox", box)
+
+
+def noter(**lieux):
+    """Les réponses à « Es-tu chez toi ? », comme si elles venaient de l'app."""
+    T.sauver_etat({**T.charger_etat(), "perso": [{
+        "id": "box", "nom": "Freebox", "reseaux": box["reseaux"], "tout": False, "auto": True,
+        "lieux": {LIEUX[nom][2]: reponse for nom, reponse in lieux.items()}}]})
+    T.REGLE.unlink(missing_ok=True)
+
+
+def voisin(attendu, delai=5):
+    """Qui répond à l'adresse du NAS : H par le tunnel, L sur place."""
+    fin = time.monotonic() + delai
+    while (qui := serveur_joint(0.5, MAISON)) != attendu and time.monotonic() < fin:
+        time.sleep(0.1)
+    return qui
+
+
+def reveil(texte, ouvert):
+    """Ce que fait systemd quand le réseau change : l'app du paquet, sans écran."""
+    r = subprocess.run(["tunnel-vpn", "--maison"], capture_output=True, text=True, timeout=90)
+    qui = voisin("H" if ouvert else "L")
+    ok(r.returncode == 0 and PERSO.exists() == ouvert and (qui == "H") == ouvert
+       and T.reseau_regle() == ici,  # Tunnel a bien vu ce réseau-ci, et n'a pas seulement laissé faire
+       f"{texte} ({qui!r} répond, code {r.returncode}) {r.stderr}")
+
+
+noter(maison=True)
+ok(voisin("H", 1) != "H", "au café, la maison est injoignable")
+reveil("au café, l'accès s'ouvre tout seul", True)
+aller("maison")
+ok(PERSO.exists() and voisin("L") == "L", "rentré avec l'accès encore ouvert : le local répond en direct")
+reveil("chez soi, l'accès se ferme", False)
+
+print("Ailleurs, avec les mêmes adresses", flush=True)
+aller("parents")
+reveil("box inconnue : rien ne s'ouvre", False)
+lieux = T.charger_etat()["perso"][0]["lieux"]
+ok(lieux == {LIEUX["maison"][2]: True, LIEUX["parents"][2]: None}, "la question est posée")
+noter(maison=True, parents=False)
+reveil("« je ne suis pas chez moi » : la maison passe devant le réseau d'ici", True)
+remettre_a_zero()
+time.sleep(0.5)
+ok(fuites() > 0 and "via 192.168.77.1 dev wan0" in sh("ip route get 8.8.8.8"),
+   "Internet passe toujours par la box d'ici")
+ok(serveur_joint(1, "192.168.77.1") == "B"
+   and sh("getent ahostsv4 essai.exemple").startswith("192.168.77.1 "), "son DNS répond toujours")
+
+print("Avec AirVPN, et pendant une mise en veille", flush=True)
+GLib.timeout_add(500, boucle.quit)
+boucle.run()
+faire(reseau.connecter, champs, A, False)
+remettre_a_zero()
+ok(attendre_serveur("A", 5) is not None and voisin("H") == "H", "AirVPN et la maison répondent")
+aller("cafe")
+reveil("au café avec AirVPN, l'accès suit", True)
+sh("nmcli device disconnect tunnel-perso")  # comme depuis les réglages de GNOME
+reveil("fermé à la main : il reste fermé sur ce réseau", False)
+aller("parents")
+reveil("et revient sur le suivant", True)
+ok(fuites() == 0 and compteur("directs") == 0,
+   f"aucune fuite en changeant de réseau, {compteur('box')} paquets vides vers les box")
+
+
+def sommeil(dort):
+    """Ce que logind annonce à NetworkManager quand le portable s'endort, puis se réveille."""
+    sh("busctl --system call org.freedesktop.NetworkManager /org/freedesktop/NetworkManager "
+       f"org.freedesktop.NetworkManager Sleep b {str(dort).lower()}")
+    time.sleep(2)
+    return re.findall(r"^(\S+):connected$", sh("nmcli -t -f DEVICE,STATE device"), re.M)
+
+
+endormi, reveille = sommeil(True), sommeil(False)
+print(f"  encore connectés pendant la veille : {endormi}, au réveil : {reveille}", flush=True)
+aller("parents")
+ok(attendre_serveur("A", 30) is not None, "après la veille, AirVPN répond")
+reveil("et la maison aussi", True)
+ok(fuites() == 0 and compteur("directs") == 0, "aucune fuite pendant la veille ni après")
+faire(reseau.deconnecter)
+
+print("Réveil par systemd", flush=True)
+Path("/run/systemd/system").mkdir(parents=True, exist_ok=True)  # sans quoi il refuse de démarrer
+subprocess.Popen("exec /usr/lib/systemd/systemd --user >/tmp/session.log 2>&1", shell=True)
+for _ in range(50):
+    if subprocess.run(["systemctl", "--user", "import-environment", "DBUS_SESSION_BUS_ADDRESS"],
+                      capture_output=True).returncode == 0:
+        break
+    time.sleep(0.2)
+T.regler_maison(True)
+for nom, ouvert in (("maison", False), ("cafe", True), ("maison", False), ("parents", True)):
+    aller(nom)
+    debut = time.monotonic()
+    while PERSO.exists() != ouvert and time.monotonic() - debut < 30:
+        time.sleep(0.1)
+    delai = time.monotonic() - debut
+    ok(PERSO.exists() == ouvert and voisin("H" if ouvert else "L") == ("H" if ouvert else "L"),
+       f"{nom} : {'ouvert' if ouvert else 'fermé'} tout seul en {delai:.0f} s")
+T.regler_maison(False)
+sh("nmcli device disconnect tunnel-perso")
+time.sleep(1)
 trouve = subprocess.run(["grep", "-rlF", "-e", BOX_PC, "/etc", "/var", "/root", "/run"],
                         capture_output=True, text=True).stdout.split()
 ok(not trouve, f"aucune clé perso laissée derrière {trouve}")
 stop.set()
 
 subprocess.run("pkill NetworkManager; ip netns pids srvA | xargs -r kill; "
-               "ip netns pids srvB | xargs -r kill; ip netns pids box | xargs -r kill; ip link del wan0", shell=True)
+               "ip netns pids srvB | xargs -r kill; ip netns pids box | xargs -r kill; "
+               "ip netns pids net | xargs -r kill; ip link del wan0", shell=True)
 print("Tunnel : tout est bon.", flush=True)
