@@ -98,6 +98,116 @@ class Perso(unittest.TestCase):
         self.assertEqual(tout.get_setting_ip4_config().get_dns(0), "212.27.38.253")
 
 
+class Maison(unittest.TestCase):
+    """L'accès à la maison qui s'ouvre tout seul."""
+    BOX, PARENTS = "aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"
+
+    def test_decision(self):
+        p = {"lieux": {self.BOX: True, self.PARENTS: False, "cc": None}}
+        for lieu, action in (
+                ((self.BOX, True), "fermer"),
+                ((self.BOX, False), "fermer"),      # réseau invité de la même box
+                (("dd", False), "ouvrir"),          # café
+                ((None, False), "ouvrir"),          # clé 4G : pas d'adresse matérielle
+                ((self.PARENTS, True), "ouvrir"),   # mêmes adresses, mais ailleurs
+                (("dd", True), "demander"),
+                (("cc", True), "demander"),         # question posée, sans réponse
+                ((None, True), None),               # box muette : on ne peut pas savoir
+                (None, None)):                      # pas de réseau
+            self.assertEqual(tunnel.decider_acces(p, lieu, ""), action, lieu)
+            if lieu:  # déjà réglé ici, ou choisi à la main : plus rien jusqu'au prochain réseau
+                self.assertIsNone(tunnel.decider_acces(p, lieu, str(lieu[0])), lieu)
+        self.assertEqual(tunnel.decider_acces({}, ("dd", True), self.BOX), "demander")
+        self.assertIs(tunnel.chez_soi(p, (self.BOX, True)), True)
+
+    def test_box_et_dns_laisses(self):
+        """Ailleurs avec les mêmes adresses, la box et le DNS d'ici restent joignables."""
+        maison = ["192.168.27.64/27", "192.168.1.0/24"]
+        self.assertEqual(tunnel.sans_adresses(maison, ("10.0.0.1", "10.0.0.2")), maison)
+        self.assertEqual(tunnel.sans_adresses(maison, (None,)), maison)  # clé 4G
+        ici = ("192.168.1.1", "192.168.1.53", "192.168.1.1")  # la box est souvent aussi le DNS
+        reste = [tunnel.ipaddress.ip_network(r) for r in tunnel.sans_adresses(maison, ici)]
+        self.assertEqual(sum(r.num_addresses for r in reste), 32 + 256 - 2)
+        for ip, dedans in (("192.168.1.1", 0), ("192.168.1.53", 0), ("192.168.1.10", 1)):
+            self.assertEqual(sum(tunnel.ipaddress.ip_address(ip) in r for r in reste), dedans, ip)
+        self.assertTrue(all(r.prefixlen > 24 for r in reste), "plus précis que le réseau local")
+
+    def test_adresse_mac(self):
+        table = ("IP address  HW type  Flags  HW address  Mask  Device\n"
+                 f"192.168.1.1  0x1  0x2  {self.PARENTS}  *  eth0\n"
+                 "192.168.1.1  0x1  {}  *  wlan0\n")
+        muette, connue = table.format("0x0  00:00:00:00:00:00"), table.format(f"0x2  {self.BOX}")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tunnel.time, "sleep"), \
+                mock.patch.object(tunnel, "VOISINS", Path(d) / "arp"), \
+                mock.patch.object(tunnel.socket, "socket") as prise:
+            envoi = prise.return_value.__enter__.return_value
+            tunnel.VOISINS.write_text(connue)
+            self.assertEqual(tunnel.adresse_mac("wlan0", "192.168.1.1"), self.BOX)
+            envoi.sendto.assert_not_called()
+            tunnel.VOISINS.write_text(muette)
+            self.assertIsNone(tunnel.adresse_mac("wlan0", "192.168.1.1"))
+            envoi.sendto.assert_called_once_with(b"", ("192.168.1.1", 9))
+            self.assertEqual(envoi.setsockopt.call_args[0][2], b"wlan0")  # jamais par un tunnel
+            envoi.sendto.side_effect = lambda *_: tunnel.VOISINS.write_text(connue)
+            self.assertEqual(tunnel.adresse_mac("wlan0", "192.168.1.1"), self.BOX)
+            envoi.sendto.side_effect = OSError
+            tunnel.VOISINS.write_text(muette)
+            self.assertIsNone(tunnel.adresse_mac("wlan0", None))
+
+    def test_passerelle(self):
+        reseau = object.__new__(tunnel.Reseau)
+        ip4 = mock.Mock(**{"get_gateway.return_value": "192.168.1.1",
+                           "get_nameservers.return_value": ["192.168.1.53"]})
+        reseau.client = mock.Mock(**{
+            "get_device_by_iface.return_value.get_ip4_config.return_value": ip4})
+        for sortie, attendu in (("wlan0", ("wlan0", "192.168.1.1", ["192.168.1.53"])),
+                                (None, None)):
+            with mock.patch.object(tunnel.Reseau, "sortie", lambda _: sortie):
+                self.assertEqual(reseau.passerelle(), attendu)
+
+    def test_reseau_local_devant(self):
+        reseau, c = object.__new__(tunnel.Reseau), tunnel.lire_conf_perso(FREEBOX)
+        metriques = []
+        with mock.patch.multiple(
+                tunnel.Reseau, passerelle=lambda _: ("wlan0", "10.0.0.1", []),
+                deconnecter_perso=lambda _, suite: suite(None),
+                _ouvrir=lambda _, profil, _fini: metriques.append(
+                    profil.get_setting_ip4_config().get_route_metric())):
+            reseau.ouvrir_acces(c, {"nom": "Freebox", "reseaux": c["reseaux"]}, None)
+            reseau.connecter_perso(c, "Freebox", c["reseaux"], False, False, None)  # à la main
+        self.assertEqual(metriques, [5000, -1])
+
+    def test_unites(self):
+        appels = []
+
+        def systemctl(commande, **_):
+            appels.append(" ".join(commande[2:]))
+            return mock.Mock(returncode=0)
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(tunnel, "GUETTEUR", Path(d) / "user/tunnel-maison.path"), \
+                mock.patch.object(tunnel.subprocess, "run", systemctl), \
+                mock.patch.object(tunnel.shutil, "which", lambda _: "/usr/bin/tunnel-vpn"):
+            tunnel.regler_maison(True)
+            service = tunnel.GUETTEUR.with_suffix(".service")
+            for fichier, lignes in (
+                    (tunnel.GUETTEUR, ("PathChanged=/run/NetworkManager/devices",
+                                       "Wants=tunnel-maison.service",
+                                       "WantedBy=graphical-session.target")),
+                    (service, ("ExecStart=/usr/bin/tunnel-vpn --maison", "StartLimitIntervalSec=0",
+                               "After=graphical-session.target",
+                               "Environment=DISPLAY= WAYLAND_DISPLAY="))):
+                for ligne in lignes:
+                    self.assertIn(ligne, fichier.read_text().splitlines())
+            if VERIFIER:
+                r = REEL([VERIFIER, "verify", "--user", "--man=no", tunnel.GUETTEUR, service],
+                         capture_output=True, text=True, env={**os.environ, "XDG_RUNTIME_DIR": d})
+                self.assertNotRegex(r.stderr, "Failed to initialize|Unknown|Failed to parse")
+            tunnel.regler_maison(False)
+            self.assertEqual(list(tunnel.GUETTEUR.parent.iterdir()), [])
+            self.assertEqual(appels, ["daemon-reload", "enable --now tunnel-maison.path",
+                                      "disable --now tunnel-maison.path", "daemon-reload"])
+
+
 class Classement(unittest.TestCase):
     """Chiffres réels d'AirVPN, relevés le 29 décembre 2026 vers 23 h."""
     BRUXELLES = {"nom": "Mebsuta", "ville": "Brussels", "code": "be", "charge": 96, "libre": 31}
