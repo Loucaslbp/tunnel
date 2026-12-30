@@ -95,7 +95,7 @@ for f in $(adb shell 'ls /sdcard/Download/tunnel-*.png' 2>/dev/null | tr -d '\r'
 done
 grep -q '^OK (' "$tmp/tests.log" ||
     adb logcat -d | grep -E "AndroidRuntime|WireGuard|$app" | grep -vE "Routine|UAPI" | tail -90
-(set +e; . outils/mesures_android.sh)
+. outils/mesures_android.sh || true
 grep -q '^OK (' "$tmp/tests.log" || exit 1
 
 installee() { adb shell dumpsys package $app | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1; }
@@ -182,6 +182,29 @@ apres() { # apres NOM : secondes entre l'ouverture du tunnel et la dernière sor
     awk 'NR == FNR {if (FNR == 1) debut = $1; next} {fin = $1} END {print int(fin - debut)}' \
         "$tmp/autre-vpn" "$tmp/$1"
 }
+toucher() { # touche l'élément de l'écran qui porte ce texte ou ce nom
+    local vue=""
+    for _ in $(seq 20); do
+        vue=$(adb exec-out uiautomator dump /dev/tty | tr '>' '\n') || true
+        vue=$(grep -m1 -- "$1" <<<"$vue") && break
+        sleep 1
+    done
+    # shellcheck disable=SC2046 # deux nombres
+    adb shell input tap $(sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/' <<<"$vue" \
+        | awk '{print int(($1 + $3) / 2), int(($2 + $4) / 2)}')
+}
+mettre_a_jour() { # depuis la bannière de l'app
+    publier $((code + 1)) "$sorties/suivante1.apk"
+    adb shell "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -W -n $app/.MainActivity" >/dev/null
+    toucher '"Installer"'
+    for _ in $(seq 60); do [ "$(installee)" != $((code + 1)) ] || break; sleep 1; done
+    [ "$(installee)" = $((code + 1)) ] || rater "version $(installee)"
+}
+depuis_la_version_publiee
+adb uninstall $app >/dev/null; adb install "$sorties/essai/app-essai.apk" >/dev/null
+adb shell appops set $app REQUEST_INSTALL_PACKAGES allow; adb shell appops set $app ACTIVATE_VPN allow
+essai avantRedemarrage nouvelle
+
 redemarrer 0
 suivre
 for n in coupee-direct autre-direct; do
@@ -199,22 +222,7 @@ suivre
 echo "  ok    toujours coupée"
 
 echo "Mise à jour, tunnel ouvert"
-publier $((code + 1)) "$sorties/suivante1.apk"
-toucher() { # touche l'élément de l'écran qui porte ce texte ou ce nom
-    local vue=""
-    for _ in $(seq 20); do
-        vue=$(adb exec-out uiautomator dump /dev/tty | tr '>' '\n') || true
-        vue=$(grep -m1 -- "$1" <<<"$vue") && break
-        sleep 1
-    done
-    # shellcheck disable=SC2046 # deux nombres
-    adb shell input tap $(sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/' <<<"$vue" \
-        | awk '{print int(($1 + $3) / 2), int(($2 + $4) / 2)}')
-}
-adb shell "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -W -n $app/.MainActivity" >/dev/null
-toucher '"Installer"'
-for _ in $(seq 60); do [ "$(installee)" != $((code + 1)) ] || break; sleep 1; done
-[ "$(installee)" = $((code + 1)) ] || rater "version $(installee)"
+mettre_a_jour
 suivre
 echo "  ok    Android a rouvert le tunnel, et l'appli est toujours coupée"
 

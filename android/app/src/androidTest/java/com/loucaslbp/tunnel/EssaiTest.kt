@@ -455,18 +455,18 @@ class EssaiTest {
             attendre("sa connexion ouverte tombe", 10) { silence() > 3000 }
             assertEquals("plus rien, ni par le VPN, ni en direct", "", sorties())
             assertEquals("les autres n'ont rien senti", PAR_LE_VPN, sorties(Cobaye::faire))
-            // Le ping passe encore, dans le VPN : Android ne dit pas à quelle appli il est
+            // Ce qui passe encore, dans le VPN : le DNS, exprès, et le ping, dont Android ne connaît pas l'appli
+            assertEquals("10.128.0.1", demander("dns", "coupee-$blocage.exemple"))
             assertTrue(" 1 received" in telephone.executeShellCommand("su $uid ping -c 1 -W 2 10.128.0.1"))
 
+            // Le réseau local reste joignable, sauf si Android bloque tout ce qui ne passe pas par le VPN.
             reglages.reseauLocal = true
             connecter()
-            assertEquals("réseau local, blocage : $blocage", if (blocage) "" else EN_DIRECT, sorties())
-            assertEquals(if (blocage) PAR_LE_VPN else "ADAD", sorties(Cobaye::faire))
+            assertEquals("coupée, accès au réseau local", if (blocage) "" else EN_DIRECT, sorties())
+            basculerCobaye(false)
+            assertEquals("décochée, elle remarche", if (blocage) PAR_LE_VPN else "ADAD", sorties())
             reglages.reseauLocal = false
             connecter()
-
-            basculerCobaye(false)
-            assertEquals("décochée, elle revient dans le VPN", PAR_LE_VPN, sorties())
             assertTrue("l'autre connexion n'a jamais été coupée", silence(Cobaye::faire) < 1000)
         }
         reglerAndroid(PERMANENT, false)
@@ -573,37 +573,50 @@ class EssaiTest {
         }
     }
 
+    /** Avec le vrai Internet au bout du tunnel. Les connexions des notifications Google vont au port 5228. */
     @Test
-    fun mesureEtablir() {
+    fun mesurePush() {
         assumeTrue(mesures != null)
         Reglages(app).conf = Configs.lire(conf)
-        connecter()
-        noter("Interface remplacée dix fois :")
-        sortisEnDirect {
-            repeat(10) {
-                Reglages(app).conf = Configs.lire(conf.replace("MTU = 1320", "MTU = ${1300 + it}"))
-                connecter()
-            }
+        fun push(quand: String, secondes: Long) {
+            Thread.sleep(secondes * 1000)
+            val connexions = telephone.executeShellCommand("su 0 cat /proc/net/tcp6 /proc/net/tcp").lines()
+                .map { it.trim().split(Regex(" +")) }.filter { it.size > 4 && it[2].endsWith(":146C") }
+            noter("$quand : " + connexions.joinToString { "port ${it[1].takeLast(4)}, état ${it[3]}, essais ${it[6]}" })
         }
+        push("avant le VPN", 1)
+        connecter()
+        push("VPN ouvert depuis 45 s", 45)
+        push("depuis 60 s", 15)
+        connecter()
+        for (i in 1..3) push("serveur changé depuis ${i * 15} s", 15)
+        VpnService().setUnderlyingNetworks(emptyArray())
+        Thread.sleep(1000)
+        VpnService().setUnderlyingNetworks(null)
+        for (i in 1..2) push("VPN sans réseau une seconde, depuis ${i * 15} s", 15)
+        Reglages(app).conf = Configs.lire(conf.replace("MTU = 1320", "MTU = 1310"))
+        connecter()
+        for (i in 1..2) push("interface remplacée depuis ${i * 15} s", 15)
+        fermer()
+        connecter()
+        for (i in 1..3) push("VPN fermé puis rouvert depuis ${i * 15} s", 15)
     }
 
+    /** Une appli coupée, et les autres qui naviguent : combien de connexions sans propriétaire connu ? */
     @Test
-    fun mesureDns() {
+    fun mesureUsage() {
         assumeTrue(mesures != null)
         Reglages(app).conf = Configs.lire(conf)
         Reglages(app).coupees = setOf(cobaye)
         connecter()
-        fun chrono(qui: String, action: () -> String?) {
-            val debut = SystemClock.elapsedRealtime()
-            val reponse = action()
-            noter("DNS, $qui : $reponse en ${SystemClock.elapsedRealtime() - debut} ms")
-        }
-        repeat(3) {
-            val coupee = thread { chrono("appli coupée") { demander("dns", "lent$it.exemple") } }
-            Thread.sleep(300)
-            chrono("autre appli, même question") { Cobaye.faire("dns", "lent$it.exemple") }
-            chrono("autre appli, autre question") { Cobaye.faire("dns", "autre$it.exemple") }
-            coupee.join()
+        telephone.executeShellCommand("logcat -c")
+        listOf(
+            "fr.wikipedia.org/wiki/Nantes", "www.lemonde.fr", "www.youtube.com", "github.com/WireGuard",
+            "www.ouest-france.fr", "www.google.com/maps", "www.reddit.com", "speed.cloudflare.com"
+        ).forEachIndexed { i, page ->
+            telephone.executeShellCommand("am start -a android.intent.action.VIEW -d https://$page")
+            Thread.sleep(15_000)
+            photo("9-usage-$i")
         }
     }
 
