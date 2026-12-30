@@ -45,6 +45,28 @@ PresharedKey = $partagee
 Endpoint = ch3.vpn.airdns.org:1637
 AllowedIPs = 0.0.0.0/0, ::/0
 PersistentKeepalive = 15"
+# Une fausse box, avec un NAS derrière elle. Il répond par la lettre M à qui vient par la box, sous l'adresse
+# qu'elle a donnée, et à personne d'autre. La config a le format exact de celle d'une Freebox.
+box=$(wg genkey) tel=$(wg genkey)
+echo "$box" | sudo tee /etc/wireguard/box >/dev/null
+sudo ip link add boxessai type wireguard
+sudo wg set boxessai listen-port 33125 private-key /etc/wireguard/box peer "$(wg pubkey <<<"$tel")" \
+    allowed-ips 192.168.27.65/32
+sudo ip addr add 192.168.77.1/32 dev boxessai
+sudo ip link set boxessai up mtu 1360
+sudo ip route add 192.168.27.64/27 dev boxessai
+sudo python3 outils/faux_serveur.py M 192.168.77.1 192.168.27.65 &
+conf_box="[Interface]
+PrivateKey = $tel
+Address = 192.168.27.65/32
+DNS = 212.27.38.253
+MTU = 1360
+
+[Peer]
+PublicKey = $(wg pubkey <<<"$box")
+Endpoint = 10.0.2.2:33125
+AllowedIPs = 0.0.0.0/0, 192.168.27.64/27, 192.168.77.0/24
+PersistentKeepalive = 0"
 python3 -m http.server 8137 --bind 127.0.0.1 --directory "$tmp/site" >"$tmp/site.log" 2>&1 &
 echo "::endgroup::"
 
@@ -92,8 +114,8 @@ adb install -r "$sorties/androidTest/essai/app-essai-androidTest.apk"
 # Le cobaye tourne en arrière-plan, où Android prive d'Internet les applis soumises à l'économie d'énergie
 adb shell cmd deviceidle whitelist +$app.test
 adresse=$(hostname -I | cut -d' ' -f1) # mène aussi au serveur d'essai, comme 10.0.2.2
-adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" -e autre "$adresse" \
-    $app.test/androidx.test.runner.AndroidJUnitRunner | tee "$tmp/tests.log"
+adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" -e box "$(base64 -w0 <<<"$conf_box")" \
+    -e autre "$adresse" $app.test/androidx.test.runner.AndroidJUnitRunner | tee "$tmp/tests.log"
 for f in $(adb shell 'ls /sdcard/Download/tunnel-*.png' 2>/dev/null | tr -d '\r'); do
     adb pull "$f" sortie/ >/dev/null
 done
@@ -145,8 +167,9 @@ adb uninstall $app >/dev/null
 adb install "$sorties/essai/app-essai.apk" >/dev/null
 adb shell appops set $app REQUEST_INSTALL_PACKAGES allow
 adb shell appops set $app ACTIVATE_VPN allow
-adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" -e autre "$adresse" -e redemarrage oui \
-    -e class $app.EssaiTest#avantRedemarrage $app.test/androidx.test.runner.AndroidJUnitRunner >"$tmp/avant.log"
+adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" -e box "$(base64 -w0 <<<"$conf_box")" \
+    -e autre "$adresse" -e redemarrage oui -e class $app.EssaiTest#avantRedemarrage \
+    $app.test/androidx.test.runner.AndroidJUnitRunner >"$tmp/avant.log"
 grep -q '^OK (1 test)' "$tmp/avant.log" || { cat "$tmp/avant.log"; exit 1; }
 uid() { adb shell pm list packages -U "$1" | sed -n "s/^package:$1 uid:\([0-9]*\).*/\1/p"; }
 coupee=$(uid $app.test) autre=$(uid com.google.android.gms)

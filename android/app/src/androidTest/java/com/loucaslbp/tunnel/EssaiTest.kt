@@ -1,5 +1,7 @@
 package com.loucaslbp.tunnel
 
+import android.app.Activity
+import android.app.Instrumentation
 import android.content.Intent
 import android.net.IpPrefix
 import android.net.LinkProperties
@@ -58,12 +60,14 @@ class EssaiTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val app = instrumentation.targetContext.applicationContext
     private val telephone = UiDevice.getInstance(instrumentation)
-    private val conf = String(
-        Base64.decode(InstrumentationRegistry.getArguments().getString("conf"), Base64.DEFAULT)
-    )
+    private val conf = lireArgument("conf")
+    private val confBox = lireArgument("box")
     private val hote = Serveur("Essai", "Zurich", "10.0.2.2", 31, "ch")
     private val autre = hote.copy(ip = InstrumentationRegistry.getArguments().getString("autre")!!)
     private val cobaye = instrumentation.context.packageName // l'app d'essai, qui a son uid et droit à Internet
+
+    private fun lireArgument(nom: String) =
+        String(Base64.decode(InstrumentationRegistry.getArguments().getString(nom), Base64.DEFAULT))
 
     private fun attendre(quoi: String, secondes: Int = 15, condition: () -> Boolean) {
         val fin = SystemClock.elapsedRealtime() + secondes * 1000
@@ -114,10 +118,21 @@ class EssaiTest {
 
     private fun toucher(texte: String) = trouver(By.text(texte)).click()
 
+    /** Touche « Scanner le QR code », et fait comme si la caméra avait lu ce texte. */
+    private fun scanner(texte: String) {
+        val lu = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().putExtra("SCAN_RESULT", texte))
+        val camera = instrumentation.addMonitor("com.journeyapps.barcodescanner.CaptureActivity", lu, true)
+        toucher("Scanner le QR code")
+        attendre("scanner ouvert", 5) { camera.hits > 0 }
+        instrumentation.removeMonitor(camera)
+    }
+
     /** Un essai raté ne laisse rien au suivant : ni tunnel ouvert, ni réglage d'Android. */
     @Before
     fun preparer() {
-        Reglages(app).run { coupees = emptySet(); acces = Acces.JAMAIS; maisons = emptyMap() }
+        Reglages(app).run {
+            coupees = emptySet(); acces = Acces.JAMAIS; maisons = emptyMap(); box = null; parLaBox = false
+        }
         if (app.packageName in telephone.executeShellCommand("settings get secure always_on_vpn_app"))
             reglerAndroid(PERMANENT, false)
         fermer()
@@ -161,6 +176,37 @@ class EssaiTest {
             } catch (_: Erreur) {
             }
         }
+    }
+
+    /** Même format que FREEBOX, dans linux/tests/test_tunnel.py. */
+    @Test
+    fun configsDeBox() {
+        fun reseaux(annonces: String) =
+            Configs.lireBox(confBox.replace(Regex("AllowedIPs = .*"), "AllowedIPs = $annonces"))
+                .peers.single().allowedIps.map { it.toString() }
+        val siens = listOf("192.168.27.64/27", "192.168.77.0/24")
+        assertEquals("sans le reste d'Internet", siens, reseaux("0.0.0.0/0, " + siens.joinToString()))
+        assertEquals("aucun nommé", listOf("192.168.1.0/24", "192.168.27.65/24"), reseaux("0.0.0.0/0, ::/0"))
+        assertEquals(
+            "rien de public", listOf("10.0.0.0/8", "172.16.0.0/12"),
+            reseaux("8.8.8.0/24, 192.0.0.0/8, 10.0.0.0/8, 172.0.0.0/8, 172.16.0.0/12, 10.0.0.0/7, fd00::/8")
+        )
+        val box = Configs.lireBox(confBox.replace("10.0.2.2", "maison.exemple.fr").replace("alive = 0", "alive = 25"))
+        assertEquals("maison.exemple.fr", box.peers.single().endpoint.get().host)
+        assertFalse("ni DNS, ni paquets réguliers", Regex("DNS|Keepalive") in box.toWgQuickString())
+        for (mauvaise in listOf("", "bonjour", conf, confBox.replace("PrivateKey", "Inconnu"),
+            confBox.replace("192.168.27.65/32", "fd00::2/128"), confBox.replace(Regex("Endpoint.*"), ""))) {
+            try {
+                Configs.lireBox(mauvaise)
+                fail("acceptée : $mauvaise")
+            } catch (_: Erreur) {
+            }
+        }
+        val reglages = Reglages(app)
+        reglages.box = box
+        assertEquals("relue telle quelle", box.toWgQuickString(), reglages.box?.toWgQuickString())
+        val cle = Regex("PrivateKey = (\\S+)").find(confBox)!!.groupValues[1]
+        assertFalse("clé en clair sur le disque", cle in surLeDisque())
     }
 
     /** Fichier créé par l'app Linux. */
@@ -451,11 +497,11 @@ class EssaiTest {
         photo("3-protege")
         etat.value = avant
         telephone.findObject(By.text("Réglages")).click()
-        assertTrue(telephone.wait(Until.hasObject(By.text("Accès au réseau local")), 5_000))
+        assertTrue(telephone.wait(Until.hasObject(By.text("Ma maison")), 5_000))
         photo("4-reglages")
-        toucher("Accès au réseau local")
+        toucher("Ma maison")
         toucher("Chez moi")
-        voir("Tunnel n'est pas connecté", contient = true)
+        voir("Tunnel n'est pas connecté")
         photo("4g-acces-deconnecte")
         telephone.pressBack()
         toucher("Réglages")
@@ -493,6 +539,10 @@ class EssaiTest {
     private fun sorties(appli: (String, String) -> String? = ::demander) = listOf("tcp", "udp").flatMap { protocole ->
         listOf("10.128.0.1 80", "fd7d:76ee:e68f:a993::1 80", "10.0.2.2 80").mapNotNull { appli(protocole, it) }
     }.joinToString("")
+
+    /** Le NAS derrière la fausse box : « MM » si on le joint par elle, et rien par un autre chemin. */
+    private fun nas(appli: (String, String) -> String? = Cobaye::faire) =
+        listOf("tcp", "udp").mapNotNull { appli(it, "192.168.77.1 80") }.joinToString("")
 
     /** Depuis combien de temps la connexion ouverte par « suivre » n'a rien reçu. Le serveur parle sans arrêt. */
     private fun silence(appli: (String, String) -> String? = ::demander) = appli("silence", "")!!.toLong()
@@ -600,9 +650,14 @@ class EssaiTest {
         assertTrue("l'essai voit une fuite", sortisEnDirect { fermer(); connecter() } > 0)
     }
 
+    /** Combien d'interfaces Android a ouvertes pour nous [depuis] cette heure ? */
+    private fun ouvertures(depuis: Long) =
+        telephone.executeShellCommand("logcat -d -T ${depuis / 1000}.000 -s Vpn").lines()
+            .count { "Established by ${app.packageName}" in it }
+
     /**
-     * Le Wi-Fi de l'émulateur sert de maison, et son réseau mobile de dehors. Tous deux ont les mêmes adresses. Le
-     * blocage d'Android est désactivé : il rattraperait tout.
+     * Le Wi-Fi de l'émulateur sert de maison, et son réseau mobile de dehors, où la box prend la suite. Tous deux ont
+     * les mêmes adresses. Le blocage d'Android est désactivé : il rattraperait tout.
      */
     @Test
     fun accesChezMoi() {
@@ -611,16 +666,17 @@ class EssaiTest {
         reglages.majAuto = false
         reglages.conf = Configs.lire(conf)
         reglages.coupees = setOf(cobaye)
+        reglages.box = Configs.lireBox(confBox)
+        reglages.parLaBox = true
         fun ouvert() = Vpn.etat.value.run { connecte && occupe == null && local }
         fun ferme() = Vpn.etat.value.run { connecte && occupe == null && !local }
         /** Une appli ordinaire, puis une appli coupée : elle ne passe jamais par le VPN. */
         fun verifier(quand: String, ouvert: Boolean) {
             assertEquals(quand, if (ouvert) "A6DA6D" else PAR_LE_VPN, sorties(Cobaye::faire))
             assertEquals("$quand, appli coupée", if (ouvert) EN_DIRECT else "", sorties())
+            assertEquals("$quand, par la box", if (ouvert) "" else "MM", nas())
+            assertEquals("$quand, appli coupée, par la box", "", nas(::demander))
         }
-        /** Combien d'interfaces Android a ouvertes pour nous [depuis] cette heure ? */
-        fun ouvertures(depuis: Long) = telephone.executeShellCommand("logcat -d -T ${depuis / 1000}.000 -s Vpn").lines()
-            .count { "Established by ${app.packageName}" in it }
         fun wifi(allume: Boolean) = telephone.executeShellCommand("svc wifi " + if (allume) "enable" else "disable")
         fun chrono(quoi: String, secondes: Int, condition: () -> Boolean) {
             val debut = SystemClock.elapsedRealtime()
@@ -631,13 +687,14 @@ class EssaiTest {
             connecter()
             ouvrirApp()
             toucher("Réglages")
-            toucher("Accès au réseau local")
-            toucher("Chez moi")
-            voir("Réseau inconnu, accès fermé")
+            toucher("Ma maison")
+            voir("Maison : par ta box")
+            voir("Réseau inconnu.", contient = true)
             photo("9a-inconnu")
             verifier("réseau inconnu", false)
             toucher("Je suis chez moi")
-            voir("Tu es chez toi, accès ouvert")
+            voir("Maison : en direct")
+            voir("Tu es chez toi.", contient = true)
             photo("9b-chez-moi")
             verifier("chez moi", true)
 
@@ -646,8 +703,13 @@ class EssaiTest {
             chrono("Wi-Fi coupé, accès fermé", 10, ::ferme)
             attendre("le VPN tient, sur le réseau mobile", 30) { joindre("10.128.0.1", 80) == "A" }
             verifier("dehors", false)
-            voir("Pas de Wi-Fi ni de câble, accès fermé")
+            voir("Pas de Wi-Fi ni de câble.", contient = true)
             photo("9c-dehors")
+            for (choix in listOf(Acces.PARTOUT, Acces.CHEZ_MOI)) {
+                reglages.acces = choix
+                runBlocking { Vpn.constater().join() }
+                assertEquals("$choix, sans Wi-Fi", "par ta box", Vpn.etat.value.maison)
+            }
             wifi(true)
             chrono("Wi-Fi remis, accès rouvert", 60, ::ouvert)
             verifier("de retour", true)
@@ -656,7 +718,7 @@ class EssaiTest {
             // Mêmes adresses IPv4, mais la box s'annonce en IPv6 : ce n'est pas celle qu'on a retenue.
             telephone.executeShellCommand("su 0 ip -6 route add default via $BOX dev wlan0 proto 9 metric 4096")
             chrono("autre box, accès fermé", 10, ::ferme)
-            voir("Réseau inconnu, accès fermé")
+            voir("Réseau inconnu.", contient = true)
             verifier("autre box", false)
             toucher("Je suis chez moi")
             attendre("celle-là aussi", 5, ::ouvert)
@@ -688,6 +750,100 @@ class EssaiTest {
             wifi(true)
             reglages.majAuto = true
         }
+    }
+
+    /**
+     * Une fausse box mène à un NAS (M), qui ne répond que par elle. Tout le reste passe par AirVPN, avec la même
+     * interface.
+     */
+    @Test
+    fun maisonParLaBox() {
+        telephone.executeShellCommand("appops set ${app.packageName} ACTIVATE_VPN allow")
+        val reglages = Reglages(app)
+        reglages.majAuto = false
+        reglages.conf = Configs.lire(conf)
+        fun verifier(quand: String, maison: Boolean) {
+            assertEquals(quand, if (maison) "MM" else "", nas())
+            assertEquals("$quand, le reste", PAR_LE_VPN, sorties(Cobaye::faire))
+        }
+        fun bas() = telephone.swipe(360, 1300, 360, 300, 40)
+
+        connecter()
+        verifier("sans box", false)
+        ouvrirApp()
+        assertFalse("pas de ligne si on ne s'en sert pas", telephone.hasObject(By.textStartsWith("Maison :")))
+        val depuis = System.currentTimeMillis()
+
+        reglages.box = Configs.lireBox(confBox.replace(":33125", ":33126"))
+        reglages.parLaBox = true
+        connecter()
+        verifier("box muette", false)
+        ouvrirApp()
+        toucher("Maison : par ta box")
+        bas()
+        voir("Ta box ne répond pas")
+        photo("10a-box-muette")
+
+        reglages.box = Configs.lireBox(confBox)
+        runBlocking { Vpn.constater().join() }
+        verifier("par la box", true)
+        ouvrirApp()
+        voir("Protégé")
+        photo("10b-accueil")
+        toucher("Maison : par ta box")
+        photo("10c-ma-maison")
+        bas()
+        voir("Ta box répond")
+        photo("10d-ma-box")
+
+        Cobaye.faire("suivre", "192.168.77.1 82")
+        connecter(autre)
+        Thread.sleep(1000)
+        assertTrue("AirVPN change de serveur, la maison ne sent rien", silence(Cobaye::faire) < 1000)
+        verifier("autre serveur", true)
+
+        reglages.coupees = setOf(cobaye)
+        runBlocking { Vpn.couper().join() }
+        assertEquals("appli coupée", "", nas(::demander) + sorties())
+        verifier("les autres", true)
+        reglages.coupees = emptySet()
+        runBlocking { Vpn.couper().join() }
+        assertEquals("appli rétablie", "MM", nas(::demander))
+
+        toucher("Fermée")
+        attendre("fermée", 5) { Vpn.etat.value.maison == "fermée" }
+        verifier("fermée", false)
+        toucher("Par ma box")
+        attendre("rouverte", 5) { Vpn.etat.value.maison == "par ta box" }
+        verifier("rouverte", true)
+        assertEquals("l'interface n'a jamais bougé", 0, ouvertures(depuis))
+
+        reglages.acces = Acces.PARTOUT
+        connecter()
+        assertEquals("en direct", Vpn.etat.value.maison)
+        assertEquals("en direct, le NAS n'est pas ici", "", nas())
+        reglages.acces = Acces.JAMAIS
+        connecter()
+        verifier("une nouvelle interface, la même box", true)
+
+        toucher("Oublier ma box")
+        toucher("Oublier")
+        attendre("oubliée", 5) { Vpn.etat.value.maison == "fermée" }
+        verifier("oubliée", false)
+        assertNull(reglages.box)
+        toucher("Par ma box")
+        voir("Ajoute d'abord ta box")
+        photo("10e-ajouter")
+        scanner(conf)
+        voir("C'est ta config AirVPN, pas celle de ta box.")
+        toucher("OK")
+        verifier("mauvais QR code", false)
+        bas()
+        photo("10f-ajouter")
+        scanner(confBox)
+        voir("Ta box répond")
+        verifier("ajoutée par son QR code", true)
+        reglages.majAuto = true
     }
 
     /** Un autre VPN prend la place : Tunnel doit dire qu'il ne protège plus, et ne pas la reprendre tout seul. */

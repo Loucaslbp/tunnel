@@ -125,6 +125,7 @@ fun Ecran(activite: MainActivity) {
     val portee = rememberCoroutineScope()
     val messages = remember { SnackbarHostState() }
     var conf by remember { mutableStateOf(reglages.conf) }
+    var box by remember { mutableStateOf(reglages.box) }
     var favoris by remember { mutableStateOf(reglages.favoris) }
     var pays by remember { mutableStateOf(emptyList<Pays>()) }
     var lectures by remember { mutableIntStateOf(0) }
@@ -138,7 +139,7 @@ fun Ecran(activite: MainActivity) {
     var montreReglages by rememberSaveable { mutableStateOf(false) }
     var montreApplis by rememberSaveable { mutableStateOf(false) }
     var montreCompte by rememberSaveable { mutableStateOf(false) }
-    var montreLocal by rememberSaveable { mutableStateOf(false) }
+    var montreMaison by rememberSaveable { mutableStateOf(false) }
     var alerte by remember { mutableStateOf<String?>(null) }
     var chiffre by remember { mutableStateOf<String?>(null) }
 
@@ -211,13 +212,22 @@ fun Ecran(activite: MainActivity) {
         }
     }
 
-    // ---- Import de la config
+    // ---- Import de la config, celle d'AirVPN ou celle de la box
+    var pourLaBox by rememberSaveable { mutableStateOf(false) }
     fun importer(texte: String) {
         if (Partage.estChiffre(texte)) {
             chiffre = texte
             return
         }
         try {
+            if (pourLaBox) {
+                val lue = Configs.lireBox(texte)
+                reglages.box = lue
+                reglages.parLaBox = true
+                box = lue
+                Vpn.constater()
+                return
+            }
             val lue = Configs.lire(texte)
             reglages.conf = lue
             conf = lue
@@ -237,21 +247,28 @@ fun Ecran(activite: MainActivity) {
             if (texte == null) alerte = "Ce fichier est illisible." else importer(texte)
         }
     }
-    fun scanner() {
+    fun scanner(laBox: Boolean = false) {
+        pourLaBox = laBox
         activite.attend = true
         scanner.launch(
             ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false)
-                .setPrompt("Vise le QR code affiché par Tunnel sur le PC").setOrientationLocked(true)
+                .setPrompt(if (laBox) "Vise le QR code de ta box" else "Vise le QR code affiché par Tunnel sur le PC")
+                .setOrientationLocked(true)
         )
     }
-    fun choisirFichier() {
+    fun choisirFichier(laBox: Boolean = false) {
+        pourLaBox = laBox
         activite.attend = true
         fichier.launch(arrayOf("*/*"))
     }
 
     if (montreApplis) PageApplis(reglages, etat) { montreApplis = false }
     else if (montreCompte) PageCompte(reglages, conf?.let(Configs::adresse), { alerte = it }) { montreCompte = false }
-    else if (montreLocal) PageLocal(reglages, etat) { montreLocal = false }
+    else if (montreMaison) PageMaison(reglages, etat, box, { scanner(true) }, { choisirFichier(true) }, {
+        reglages.box = null
+        box = null
+        Vpn.constater()
+    }) { montreMaison = false }
     else Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
@@ -295,8 +312,11 @@ fun Ecran(activite: MainActivity) {
             item("etat") {
                 val propose = etat.serveur?.let { s -> pays.find { it.code == s.code }?.let(::meilleur) ?: s }
                     ?: enAvant?.let(::meilleur)
-                Etat(etat, conf, propose, { if (etat.serveur == null) choisir(it, null) else aller(it) },
-                    ::scanner, ::choisirFichier)
+                Etat(
+                    etat, conf, propose, { if (etat.serveur == null) choisir(it, null) else aller(it) },
+                    { scanner() }, { choisirFichier() },
+                    etat.maison.takeIf { box != null || reglages.acces != Acces.JAMAIS }, { montreMaison = true }
+                )
             }
             if (conf != null) {
                 item("recherche") {
@@ -354,7 +374,7 @@ fun Ecran(activite: MainActivity) {
         fermer = { montreReglages = false },
         applis = { montreReglages = false; montreApplis = true },
         compte = { montreReglages = false; montreCompte = true },
-        local = { montreReglages = false; montreLocal = true },
+        maison = { montreReglages = false; montreMaison = true },
         actualiser = { montreReglages = false; forcer = true; lectures++ },
         chercherMaj = { montreReglages = false; Maj.chercher(activite, demande = true) },
         scanner = { montreReglages = false; scanner() },
@@ -437,7 +457,8 @@ private fun CarteMaj(version: String, connecte: Boolean, installer: () -> Unit) 
 
 @Composable
 private fun Etat(
-    e: Etat, conf: Config?, propose: Serveur?, aller: (Serveur) -> Unit, scanner: () -> Unit, fichier: () -> Unit
+    e: Etat, conf: Config?, propose: Serveur?, aller: (Serveur) -> Unit, scanner: () -> Unit, fichier: () -> Unit,
+    maison: String?, versMaison: () -> Unit
 ) {
     val lieu = e.serveur?.let { "${it.pays}, ${it.ville} (${it.nom})" }.orEmpty()
     val gris = MaterialTheme.colorScheme.outline
@@ -469,6 +490,7 @@ private fun Etat(
             detail, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (maison != null) TextButton(versMaison) { Text("Maison : $maison") }
         Spacer(Modifier.height(4.dp))
         when {
             e.occupe != null -> Button(onClick = {}, enabled = false) { Text("Patiente") }
@@ -504,7 +526,7 @@ fun Ligne(
 @Composable
 private fun FeuilleReglages(
     reglages: Reglages, etat: Etat, aUneConf: Boolean, fermer: () -> Unit, applis: () -> Unit, compte: () -> Unit,
-    local: () -> Unit, actualiser: () -> Unit, chercherMaj: () -> Unit, scanner: () -> Unit, fichier: () -> Unit,
+    maison: () -> Unit, actualiser: () -> Unit, chercherMaj: () -> Unit, scanner: () -> Unit, fichier: () -> Unit,
     oublier: () -> Unit
 ) {
     val contexte = LocalContext.current
@@ -553,12 +575,7 @@ private fun FeuilleReglages(
                 "Les appareils connectés, leur serveur, leur débit, et tes jours d'abonnement restants",
                 action = compte
             )
-            ligne(
-                "Accès au réseau local",
-                if (blocage) "Sans effet tant que « Bloquer les connexions sans VPN » est activé dans Android"
-                else "${reglages.acces.titre}. Pour joindre ton NAS ou ta domotique en direct, hors du VPN",
-                action = local
-            )
+            ligne("Ma maison", "Pour joindre ton NAS ou ta domotique, chez toi comme ailleurs", action = maison)
             ligne(
                 "Démarrer avec le téléphone",
                 when {

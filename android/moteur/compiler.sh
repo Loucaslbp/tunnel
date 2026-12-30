@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Essaie le filtre, puis compile le moteur pour Android dans android/moteur/build. À lancer avant Gradle.
-# Il faut le NDK d'Android (ANDROID_NDK_HOME). La version de Go, son empreinte et le correctif sont ceux de
-# tunnel/tools/libwg-go/Makefile, dans wireguard-android : sans lui, les minuteries de WireGuard s'arrêtent
-# quand le téléphone dort.
+# Essaie le filtre et l'aiguillage, puis compile le moteur pour Android dans android/moteur/build. À lancer
+# avant Gradle. Il faut le NDK d'Android (ANDROID_NDK_HOME). La version de Go, son empreinte et le correctif
+# sont ceux de tunnel/tools/libwg-go/Makefile, dans wireguard-android : sans lui, les minuteries de WireGuard
+# s'arrêtent quand le téléphone dort.
 set -euo pipefail
 cd "$(dirname "$0")"
 version=1.24.3
@@ -17,9 +17,9 @@ if [ ! -e build/go/corrige ]; then
     touch build/go/corrige
 fi
 export PATH="$PWD/build/go/bin:$PATH" GOTOOLCHAIN=local
-go vet ./filtre
-go test ./filtre
-go test -run '^$' -fuzz . -fuzztime 10s ./filtre
+go vet ./filtre ./aiguillage
+go test -race ./filtre ./aiguillage
+for paquet in filtre aiguillage; do go test -run '^$' -fuzz . -fuzztime 10s "./$paquet"; done
 
 compilateurs=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
 while read -r abi processeur compilateur; do

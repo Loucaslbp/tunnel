@@ -79,6 +79,13 @@ object Configs {
             "192.192.0.0/10, 193.0.0.0/8, 194.0.0.0/7, 196.0.0.0/6, 200.0.0.0/5, 208.0.0.0/4"
 
     fun lire(texte: String): Config {
+        val config = decoder(texte)
+        if (!estAirVpn(config))
+            throw Erreur("Cette config ne vient pas d'AirVPN. Celle de ta box s'ajoute dans Réglages, Ma maison.")
+        return config
+    }
+
+    private fun decoder(texte: String): Config {
         val refus = Erreur("Ce n'est pas une config WireGuard complète.")
         if (texte.length > 20_000) throw refus
         val config = try {
@@ -86,13 +93,41 @@ object Configs {
         } catch (_: BadConfigException) {
             throw refus
         }
-        val pair = config.peers.singleOrNull() ?: throw refus
-        val domaine = pair.endpoint.map { it.host }.orElse("")
-        if (config.`interface`.addresses.none { it.address is Inet4Address }) throw refus
-        if (pair.publicKey.toBase64() != CLE_AIRVPN && !domaine.endsWith(".airdns.org"))
-            throw Erreur("Cette config ne vient pas d'AirVPN.")
+        if (config.peers.size != 1 || adresse(config) == null) throw refus
         return config
     }
+
+    private fun estAirVpn(config: Config) = config.peers.single().run {
+        publicKey.toBase64() == CLE_AIRVPN || endpoint.map { it.host }.orElse("").endsWith(".airdns.org")
+    }
+
+    /**
+     * Une config vers sa box, dont on ne garde que le chemin de la maison : ses réseaux privés, sans DNS ni paquets
+     * réguliers. Même tri que lire_conf_perso, dans linux/tunnel.py.
+     */
+    fun lireBox(texte: String): Config {
+        val config = decoder(texte)
+        if (estAirVpn(config)) throw Erreur("C'est ta config AirVPN, pas celle de ta box.")
+        val p = config.peers.single()
+        val point = p.endpoint.orElse(null) ?: throw Erreur("Cette config ne dit pas où joindre ta box.")
+        val ici = adresse(config)!!
+        // Si aucun réseau n'est nommé : celui de presque toutes les box, et celui de l'adresse qu'elle nous donne.
+        val reseaux = p.allowedIps.filter(::prive).ifEmpty {
+            listOf("192.168.1.0/24", "$ici/24").map(InetNetwork::parse).filter(::prive)
+        }
+        val pair = Peer.Builder().setPublicKey(p.publicKey).setEndpoint(point).addAllowedIps(reseaux)
+        p.preSharedKey.ifPresent { pair.setPreSharedKey(it) }
+        val iface = Interface.Builder().setKeyPair(config.`interface`.keyPair).addAddress(InetNetwork.parse(ici))
+        return Config.Builder().setInterface(iface.build()).addPeer(pair.build()).build()
+    }
+
+    /** Entièrement dans 10/8, 172.16/12 ou 192.168/16. */
+    private fun prive(r: InetNetwork) = r.address is Inet4Address && r.address.isSiteLocalAddress &&
+        r.mask >= when (r.address.hostAddress!!.substringBefore('.')) {
+            "10" -> 8
+            "172" -> 12
+            else -> 16
+        }
 
     /** Notre adresse IPv4 dans le tunnel. */
     fun adresse(config: Config) =
@@ -162,7 +197,7 @@ object Partage {
     }
 }
 
-/** Réglages de l'app. La config et la clé API sont secrètes : elles passent par le Coffre. */
+/** Réglages de l'app. Les configs et la clé API sont secrètes : elles passent par le Coffre. */
 class Reglages(context: Context) {
     private val p = context.applicationContext.getSharedPreferences("tunnel", Context.MODE_PRIVATE)
 
@@ -204,6 +239,19 @@ class Reglages(context: Context) {
         get() = JSONObject(p.getString("maisons", null) ?: "{}")
             .let { j -> j.keys().asSequence().associateWith(j::getString) }
         set(v) = p.edit { putString("maisons", JSONObject(v).toString()) }
+
+    /** La config de la box, pour joindre la maison de loin. */
+    var box: Config?
+        get() = p.getString("box", null)?.let(Coffre::dechiffrer)
+            ?.let { runCatching { Configs.lireBox(it) }.getOrNull() }
+        set(v) = p.edit(commit = true) {
+            if (v == null) remove("box") else putString("box", Coffre.chiffrer(v.toWgQuickString()))
+        }
+
+    /** Ailleurs que chez soi, joindre la maison par la box. Jamais vrai sans sa config. */
+    var parLaBox: Boolean
+        get() = p.getBoolean("parLaBox", false) && p.contains("box")
+        set(v) = p.edit { putBoolean("parLaBox", v) }
 
     var tri: Tri
         get() = Tri.entries.find { it.name == p.getString("tri", null) } ?: Tri.CONSEIL

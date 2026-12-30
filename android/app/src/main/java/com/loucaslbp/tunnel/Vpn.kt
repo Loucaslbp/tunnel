@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,9 +49,18 @@ data class Etat(
     val occupe: String? = null, // texte de l'action en cours
     val ip: String? = null, // IP visible, confirmée par AirVPN
     val verifie: Boolean = false, // AirVPN a été interrogé depuis la connexion
-    val local: Boolean = false, // les appareils du réseau local se joignent en direct
+    val local: Boolean = false, // la maison se joint en direct
+    val box: Boolean = false, // ailleurs, elle se joint par la box
     val erreur: String? = null
-)
+) {
+    /** Par où on joint la maison. Null sans VPN : tout passe alors en direct. */
+    val maison get() = when {
+        !connecte -> null
+        local -> "en direct"
+        box -> "par ta box"
+        else -> "fermée"
+    }
+}
 
 private const val VEILLE = 15 * 60_000L // entre deux vérifications du serveur
 private const val TRANSFERT = 20 // Mbit/s : au-delà, un transfert est en cours et le serveur suit
@@ -205,6 +215,7 @@ object Vpn {
             reglages.serveur = serveur
             reglages.allumage = numeroAllumage()
             interne.update { it.copy(connecte = true, serveur = serveur, ip = null, verifie = false, local = local) }
+            suivreMaison()
             null
         } catch (e: Erreur) {
             e.message
@@ -215,13 +226,29 @@ object Vpn {
         interne.update { it.copy(occupe = null, erreur = erreur) }
     }
 
-    /** Là où on est, faut-il joindre le réseau local en direct ? */
+    /** Ouvre, garde ou ferme le chemin de la box, selon les réglages. AirVPN n'en dépend jamais. */
+    private suspend fun suivreMaison() {
+        val box = reglages.box.takeIf { reglages.parLaBox }
+        if (box == null) Moteur.fermerMaison()
+        else if (!Moteur.maisonOuverte(box)) {
+            Moteur.fermerMaison()
+            // Si la box a un nom de domaine, le DNS peut se faire attendre.
+            val config = withTimeoutOrNull(3000) { scope.async { box.toWgUserspaceString() }.await() }
+            if (config != null && "endpoint=" in config) Moteur.ouvrirMaison(box, config) // sinon, introuvable
+        }
+        interne.update { it.copy(box = box != null && Moteur.maisonOuverte(box)) }
+    }
+
+    /** Là où on est, faut-il joindre la maison en direct ? */
     private suspend fun accesVoulu() = when (reglages.acces) {
         Acces.JAMAIS -> false
-        Acces.PARTOUT -> true
-        // Quand Tunnel vient d'être lancé, Android met un instant à dire où on est.
-        Acces.CHEZ_MOI -> withTimeoutOrNull(1000) { ici.filterNotNull().first() }?.cle in reglages.maisons
+        // En 4G, il n'y a rien à joindre en direct : la box prend la suite.
+        Acces.PARTOUT -> !reglages.parLaBox || lieuConnu()?.vide == false
+        Acces.CHEZ_MOI -> lieuConnu()?.cle in reglages.maisons
     }
+
+    /** Quand Tunnel vient d'être lancé, Android met un instant à dire où on est. */
+    private suspend fun lieuConnu() = withTimeoutOrNull(1000) { ici.filterNotNull().first() }
 
     /** Quand la liste des applis à couper a changé. Le tunnel reste ouvert. */
     fun couper() = scope.launch { appliquerCoupures() }
@@ -263,16 +290,16 @@ object Vpn {
         verification?.cancel()
         Moteur.fermer()
         ServiceVpn.arreter()
-        interne.update { it.copy(connecte = false, ip = null, verifie = false, local = false) }
+        interne.update { it.copy(connecte = false, ip = null, verifie = false, local = false, box = false) }
     }
 
-    /** Notre VPN a pu être fermé par Android, et l'accès au réseau local ne plus être celui qu'il faut. */
+    /** Notre VPN a pu être fermé par Android, et l'accès à la maison ne plus être celui qu'il faut. */
     fun constater() = scope.launch {
         verrou.withLock {
             val e = etat.value
             if (!e.connecte || e.serveur == null) return@withLock
             if (!VpnService().setUnderlyingNetworks(null)) return@withLock fermer()
-            if (accesVoulu() != e.local) etablir(e.serveur, "Accès au réseau local…")
+            if (accesVoulu() != e.local) etablir(e.serveur, "Accès à ta maison…") else suivreMaison()
         }
     }
 
@@ -284,6 +311,8 @@ object Vpn {
             val ip = AirVpn.ipVisible()
             if (ip == null) etat.value.serveur?.let { echecs[it.nom] = SystemClock.elapsedRealtime() }
             interne.update { if (it.connecte) it.copy(ip = ip, verifie = true) else it }
+            // Au démarrage, le nom de domaine de la box ne se trouve pas avant l'arrivée du réseau.
+            if (ip != null && reglages.parLaBox && !etat.value.box) constater()
         }
     }
 

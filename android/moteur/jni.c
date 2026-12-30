@@ -71,9 +71,36 @@ JNIEXPORT jboolean JNICALL Java_com_loucaslbp_tunnel_Moteur_configurer(JNIEnv *e
 	return fait;
 }
 
-JNIEXPORT jint JNICALL Java_com_loucaslbp_tunnel_Moteur_prise(JNIEnv *env, jobject o, jboolean v6)
+JNIEXPORT jboolean JNICALL Java_com_loucaslbp_tunnel_Moteur_demarrerMaison(JNIEnv *env, jobject o)
 {
-	return moteurPrise(v6);
+	return moteurDemarrerMaison();
+}
+
+JNIEXPORT jboolean JNICALL Java_com_loucaslbp_tunnel_Moteur_configurerMaison(JNIEnv *env, jobject o, jstring config,
+									    jstring adresses)
+{
+	const char *c = (*env)->GetStringUTFChars(env, config, 0), *a = (*env)->GetStringUTFChars(env, adresses, 0);
+	GoString config_go = { c, (*env)->GetStringUTFLength(env, config) };
+	GoString adresses_go = { a, (*env)->GetStringUTFLength(env, adresses) };
+	jboolean fait = moteurConfigurerMaison(config_go, adresses_go);
+	(*env)->ReleaseStringUTFChars(env, config, c);
+	(*env)->ReleaseStringUTFChars(env, adresses, a);
+	return fait;
+}
+
+JNIEXPORT void JNICALL Java_com_loucaslbp_tunnel_Moteur_arreterMaison(JNIEnv *env, jobject o)
+{
+	moteurArreterMaison();
+}
+
+JNIEXPORT jboolean JNICALL Java_com_loucaslbp_tunnel_Moteur_maisonRepond(JNIEnv *env, jobject o)
+{
+	return moteurMaisonRepond();
+}
+
+JNIEXPORT jint JNICALL Java_com_loucaslbp_tunnel_Moteur_prise(JNIEnv *env, jobject o, jboolean v6, jboolean maison)
+{
+	return moteurPrise(v6, maison);
 }
 
 JNIEXPORT jlong JNICALL Java_com_loucaslbp_tunnel_Moteur_octets(JNIEnv *env, jobject o)

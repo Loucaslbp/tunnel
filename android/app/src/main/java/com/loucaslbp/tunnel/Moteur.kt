@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 
@@ -18,6 +19,8 @@ object Moteur {
     private var tun: ParcelFileDescriptor? = null
     private var forme: List<Any>? = null // celle de l'interface ouverte
     private var serveur: Any? = null // au bout du tunnel
+    private var airVpn: Config? = null // celle du tunnel ouvert
+    private var maison: String? = null // ce qui a été demandé au second tunnel, vers la box, s'il est ouvert
     val ouvert get() = tun != null
 
     init {
@@ -26,14 +29,20 @@ object Moteur {
 
     private external fun demarrer(tun: Int): Boolean
     private external fun configurer(config: String, autreServeur: Boolean): Boolean
-    private external fun prise(v6: Boolean): Int
+    private external fun prise(v6: Boolean, maison: Boolean): Int
     private external fun arreter()
+    private external fun demarrerMaison(): Boolean
+    private external fun configurerMaison(config: String, adresses: String): Boolean
+    private external fun arreterMaison()
 
     /** Remplace la liste des applis coupées, même tunnel ouvert. */
     external fun couper(uids: IntArray)
 
     /** Ce qui est passé dans le tunnel depuis son ouverture, dans les deux sens. */
     external fun octets(): Long
+
+    /** La box a-t-elle répondu depuis moins de deux minutes ? Sinon, l'appelle : il faut redemander peu après. */
+    external fun maisonRepond(): Boolean
 
     /**
      * Ouvre le tunnel, ou change de serveur. L'interface est gardée si elle convient : le temps qu'Android en
@@ -51,20 +60,49 @@ object Moteur {
         tun = nouvelle
         forme = voulue
         // Rien ne part avant la suite : WireGuard doit d'abord pouvoir passer à côté du VPN.
-        service.protect(prise(false))
-        service.protect(prise(true))
+        service.protect(prise(v6 = false, maison = false))
+        service.protect(prise(v6 = true, maison = false))
         // Vers un autre serveur, les connexions en cours ne mènent plus à rien : le moteur les rompt.
         if (!demarre || !configurer(config.toWgUserspaceString(), pair.endpoint != serveur)) {
             fermer()
             throw Erreur("Le moteur du tunnel ne démarre pas.")
         }
         serveur = pair.endpoint
+        airVpn = config
     }
 
     fun fermer() {
         arreter()
+        maison = null
         tun?.close()
         tun = null
+    }
+
+    /** Le second tunnel mène-t-il à cette box, avec les adresses d'AirVPN du moment ? */
+    fun maisonOuverte(box: Config) = maison == box.toWgQuickString() + adresses(box)
+
+    /**
+     * Ouvre un second tunnel vers la box, dans la même interface, qui ne bouge pas. Il reste ouvert quand AirVPN
+     * change de serveur. [config] : celle de la box pour le moteur, avec son adresse IP.
+     */
+    fun ouvrirMaison(box: Config, config: String) {
+        val demarre = demarrerMaison()
+        Vpn.horsTunnel(prise(v6 = false, maison = true))
+        Vpn.horsTunnel(prise(v6 = true, maison = true))
+        if (demarre && configurerMaison(config, adresses(box))) maison = box.toWgQuickString() + adresses(box)
+        else fermerMaison()
+    }
+
+    fun fermerMaison() {
+        arreterMaison()
+        maison = null
+    }
+
+    /** Notre adresse chez AirVPN, celle chez la box, puis les DNS d'AirVPN, qui ne vont jamais à la maison. */
+    private fun adresses(box: Config): String {
+        val vpn = airVpn!!
+        val dns = vpn.`interface`.dnsServers.filterIsInstance<Inet4Address>().map { it.hostAddress }
+        return (listOf(Configs.adresse(vpn), Configs.adresse(box)) + dns).joinToString(" ")
     }
 
     private fun etablir(service: VpnService, config: Config): ParcelFileDescriptor {

@@ -16,6 +16,7 @@ const (
 var (
 	ici4, la4 = netip.MustParseAddr("10.150.1.2"), netip.MustParseAddr("203.0.113.9")
 	ici6, la6 = netip.MustParseAddr("fd7d::2"), netip.MustParseAddr("2001:db8::9")
+	nas       = netip.MustParseAddr("192.168.1.5") // joint par la box
 )
 
 // v4 fabrique un paquet IPv4. options se place entre l'en-tête et la suite, par blocs de 4 octets.
@@ -155,6 +156,7 @@ type banc struct {
 
 func nouveauBanc(t *testing.T, applis map[uint16]int) *banc {
 	b := &banc{T: t, applis: applis}
+	b.filtre.Maison = func(a netip.Addr) bool { return a == nas }
 	b.filtre.Proprietaire = func(_ uint8, source, destination netip.AddrPort) int {
 		b.questions++
 		b.port = destination.Port()
@@ -227,6 +229,8 @@ func TestUdp(t *testing.T) {
 	b.attendre("un DNS public n'a pas de passe-droit", dns, false, 1)
 	copy(dns[16:], []byte{10, 128, 0, 1})
 	b.attendre("le DNS du VPN répond à tous", dns, true, 0)
+	copy(dns[16:], nas.AsSlice())
+	b.attendre("celui de la maison, non", dns, false, 0)
 }
 
 func TestFragments(t *testing.T) {
@@ -274,6 +278,9 @@ func TestRompre(t *testing.T) {
 	envoyer(3, syn, 0)
 	envoyer(3, fin|ack, 5)
 	envoyer(3, ack, 6) // déjà finie
+	versNas := v4(tcp, 0, segment(4, 443, syn))
+	copy(versNas[16:], nas.AsSlice())
+	b.attendre("par la box, donc pas à rompre", versNas, true, 0)
 	b.filtre.Rompre()
 	if len(b.interieur.ecrits) != 2 {
 		t.Fatalf("%d connexions rompues", len(b.interieur.ecrits))
@@ -308,7 +315,10 @@ func FuzzPasse(f *testing.F) {
 		f.Add(p)
 	}
 	uid := 0
-	filtre := Filtre{Proprietaire: func(uint8, netip.AddrPort, netip.AddrPort) int { return uid }}
+	filtre := Filtre{
+		Proprietaire: func(uint8, netip.AddrPort, netip.AddrPort) int { return uid },
+		Maison:       func(a netip.Addr) bool { return a == nas },
+	}
 	filtre.Devant(nil)
 	filtre.Couper([]int{coupee})
 	f.Fuzz(func(t *testing.T, octets []byte) {

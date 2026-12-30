@@ -20,6 +20,8 @@ app claire, et prépare aussi les configs de tes autres machines (NAS, télépho
 - **Couper Internet à des applis** de ton choix (Android).
 - **Ta maison en direct, seulement chez toi** : le téléphone joint ton NAS ou ta domotique sans couper le
   VPN, et cet accès se ferme tout seul ailleurs (Android).
+- **Ta maison de loin, sans rien changer** : en 4G ou sur un autre Wi-Fi, le téléphone joint ton NAS par ta
+  Freebox, aux mêmes adresses, pendant qu'AirVPN protège le reste (Android).
 - **Tes autres machines** : bloc Docker prêt pour Gluetun, QR code pour le téléphone, fichier
   `.conf`, ou fichier protégé par mot de passe pour un ami.
 - **Se met à jour tout seul** à l'ouverture.
@@ -82,10 +84,14 @@ jusqu'au prochain réseau.
 du PC, ou dans **Réglages > Ton compte AirVPN** sur le téléphone. Elle donne accès à ton compte : ne
 la partage avec personne.
 
-**Pour joindre ton NAS ou ta domotique depuis le téléphone**, ouvre **Réglages > Accès au réseau
-local** et choisis **Chez moi**. Quand tu es à la maison, touche **Je suis chez moi** : Tunnel retient ce
-réseau. L'accès s'y ouvre tout seul, et se ferme ailleurs. *Bloquer les connexions sans VPN*, dans Android,
-bloque aussi cet accès.
+**Pour joindre ton NAS ou ta domotique depuis le téléphone**, ouvre **Réglages > Ma maison** quand tu es
+chez toi, et touche **Je suis chez moi** : Tunnel retient ce réseau. L'accès en direct s'y ouvre tout seul,
+et se ferme ailleurs. *Bloquer les connexions sans VPN*, dans Android, bloque aussi cet accès.
+
+**Pour les joindre aussi en 4G**, active le serveur WireGuard de ta Freebox (Freebox OS, Paramètres, Serveur
+VPN) et crée un utilisateur rien que pour le téléphone. Dans **Réglages > Ma maison**, touche **Scanner le
+QR code** : Tunnel te dit si ta box répond. Loin de chez toi, tout marche alors aux mêmes adresses, sans
+rien toucher. Sur l'écran principal, une ligne dit par où passe ta maison.
 
 **Pour couper Internet à des applis** sur Android, ouvre **Réglages > Couper Internet à des applis**
 et coche-les. C'est immédiat, et ça tient tant que Tunnel est connecté. Pour qu'il le soit toujours,
@@ -94,9 +100,9 @@ active *VPN permanent* dans Android : la page t'y emmène.
 - Une appli coupée ne peut plus se connecter, ni par le VPN, ni en direct. Il lui reste une chose :
   demander l'adresse d'un site (le DNS), à travers le VPN.
 - À l'allumage, tout passe en direct pendant quelques secondes, le temps que Tunnel se connecte.
-  *Bloquer les connexions sans VPN* évite ça, mais le téléphone ne joint alors plus les appareils de la
-  maison (NAS, domotique, Chromecast).
-- Quand l'accès au réseau local est ouvert, une appli coupée joint aussi ces appareils.
+  *Bloquer les connexions sans VPN* évite ça, mais le téléphone ne joint alors plus en direct les appareils
+  de la maison (NAS, domotique, Chromecast).
+- Quand ta maison se joint en direct, une appli coupée joint aussi ces appareils. Par ta box, non.
 - Ses notifications peuvent encore arriver, car elles passent par les services Google. Couper ces
   services arrête celles de toutes tes applis.
 
@@ -162,10 +168,15 @@ pendant un changement de pays, rien ne sort en clair.
 - Sur Android, **Réglages > Démarrer avec le téléphone** ouvre le bon écran. *VPN permanent* connecte
   dès l'allumage, au serveur recommandé. *Bloquer les connexions sans VPN* coupe Internet tant que
   Tunnel n'est pas connecté, et l'accès direct aux appareils de la maison dans tous les cas.
-- Sur Android, quand l'accès au réseau local s'ouvre ou se ferme, tout passe en direct pendant environ un
-  vingtième de seconde. Ça vient d'Android, et Tunnel n'y peut rien.
+- Sur Android, quand l'accès en direct à ta maison s'ouvre ou se ferme, tout passe en direct pendant environ
+  un vingtième de seconde. Ça vient d'Android, et Tunnel n'y peut rien.
 - Si un autre VPN prend la place de Tunnel sur Android, l'app affiche « Non protégé » et ne la reprend
   pas toute seule.
+
+**Ta maison par ta box** (Android). Ce qui va à ta maison ne passe pas par AirVPN : ça va droit à ta box,
+chiffré par WireGuard. Ton opérateur, ou le Wi-Fi du lieu, voit que tu échanges avec ta Freebox, mais pas
+quoi. Seuls les réseaux privés annoncés par sa config prennent ce chemin : Internet et le DNS restent chez
+AirVPN. Et rien ne part vers elle tant que tu ne joins pas ta maison.
 
 **Le moteur Android** est celui de WireGuard, avec notre filtre devant : c'est lui qui jette les paquets
 des applis coupées. GitHub le compile à chaque version, depuis les sources officielles dont l'empreinte
@@ -186,7 +197,7 @@ indispensable.
 |---|---|
 | `linux/` | L'app GTK (`tunnel.py`) et le lanceur qui vérifie les mises à jour (`lanceur.py`) |
 | `android/` | L'app Kotlin |
-| `android/moteur/` | Son moteur en Go : WireGuard, et le filtre qui coupe les applis |
+| `android/moteur/` | Son moteur en Go : WireGuard, le filtre qui coupe les applis, l'aiguillage vers la box |
 | `outils/` | Construction, signature et essais |
 
 ```bash
