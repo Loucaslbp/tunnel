@@ -79,8 +79,6 @@ jobs:
           cp "$RUNNER_TEMP/ancienne/android/app/build/outputs/apk/essai/app-essai.apk" app/build/outputs/apk/ancienne.apk
           mkdir -p ../sortie
           cp app/build/outputs/apk/release/app-release-unsigned.apk ../sortie/tunnel-non-signe.apk
-          unzip -lv ../sortie/tunnel-non-signe.apk | grep -E "\.so$|files"
-          for so in moteur/build/jni/*/libmoteur.so; do readelf -lW $so | awk -v s=$so '/LOAD/ {print s, $NF}' | sort -u; readelf -dW $so | grep -E "NEEDED|SONAME"; done
           ls -l ../sortie
       - name: Essayer dans un émulateur
         run: |

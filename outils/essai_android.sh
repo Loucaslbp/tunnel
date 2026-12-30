@@ -97,10 +97,10 @@ adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" -e autre "$adresse
 for f in $(adb shell 'ls /sdcard/Download/tunnel-*.png' 2>/dev/null | tr -d '\r'); do
     adb pull "$f" sortie/ >/dev/null
 done
-grep -q '^OK (' "$tmp/tests.log" ||
+if ! grep -q '^OK (' "$tmp/tests.log"; then
     adb logcat -d | grep -E "AndroidRuntime|WireGuard|$app" | grep -vE "Routine|UAPI" | tail -90
-. outils/mesures_android.sh || true
-grep -q '^OK (' "$tmp/tests.log" || exit 1
+    exit 1
+fi
 
 installee() { adb shell dumpsys package $app | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1; }
 publier() { # publier CODE APK : met en ligne une version sur le faux GitHub
@@ -141,13 +141,15 @@ grep -q "v$prefixe.$((code + 2))/tunnel.apk" "$tmp/site.log" || { echo "ÉCHEC :
 echo "  ok    téléchargée puis refusée"
 
 echo "Une appli coupée et « VPN permanent », téléphone redémarré"
-adb uninstall $app >/dev/null
-adb install "$sorties/essai/app-essai.apk" >/dev/null
-adb shell appops set $app REQUEST_INSTALL_PACKAGES allow
-adb shell appops set $app ACTIVATE_VPN allow
-adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" -e autre "$adresse" -e redemarrage oui \
-    -e class $app.EssaiTest#avantRedemarrage $app.test/androidx.test.runner.AndroidJUnitRunner >"$tmp/avant.log"
-grep -q '^OK (1 test)' "$tmp/avant.log" || { cat "$tmp/avant.log"; exit 1; }
+installer() { # installer APK : repart de zéro, avec une config et une appli coupée
+    adb uninstall $app >/dev/null
+    adb install "$1" >/dev/null
+    adb shell appops set $app REQUEST_INSTALL_PACKAGES allow
+    adb shell appops set $app ACTIVATE_VPN allow
+    adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" -e autre "$adresse" -e redemarrage oui \
+        -e class $app.EssaiTest#avantRedemarrage $app.test/androidx.test.runner.AndroidJUnitRunner >"$tmp/avant.log"
+    grep -q '^OK (1 test)' "$tmp/avant.log" || { cat "$tmp/avant.log"; exit 1; }
+}
 uid() { adb shell pm list packages -U "$1" | sed -n "s/^package:$1 uid:\([0-9]*\).*/\1/p"; }
 coupee=$(uid $app.test) autre=$(uid com.google.android.gms)
 redemarrer() { # redemarrer BLOCAGE : 1 pour « Bloquer les connexions sans VPN »
@@ -170,7 +172,7 @@ assez() { # arrête les guets et dit ce qu'ils ont vu
     adb shell rm /data/local/tmp/assez
     for g in "$@"; do echo "  $g : $(wc -l <"$tmp/$g") réponses $(sed -n '1p;$p' "$tmp/$g" | paste -sd ' ' -)"; done
 }
-rater() { echo "ÉCHEC : $1"; adb logcat -d | grep -E "WireGuard/Tunnel| Vpn |$app" | tail -40; exit 1; }
+rater() { echo "ÉCHEC : $1"; adb logcat -d | grep -E "WireGuard/Tunnel| Vpn |$app" | grep -v artd | tail -40; exit 1; }
 suivre() { # guette les deux applis dans les deux sens, jusqu'à 10 secondes après l'ouverture du tunnel
     guetter coupee-direct "$coupee" 10.0.2.2
     guetter coupee-vpn "$coupee" 10.128.0.1
@@ -204,11 +206,23 @@ mettre_a_jour() { # depuis la bannière de l'app
     for _ in $(seq 60); do [ "$(installee)" != $((code + 1)) ] || break; sleep 1; done
     [ "$(installee)" = $((code + 1)) ] || rater "version $(installee)"
 }
-depuis_la_version_publiee
-adb uninstall $app >/dev/null; adb install "$sorties/essai/app-essai.apk" >/dev/null
-adb shell appops set $app REQUEST_INSTALL_PACKAGES allow; adb shell appops set $app ACTIVATE_VPN allow
-essai avantRedemarrage nouvelle
+# Le faux GitHub, vu à travers le VPN
+python3 -m http.server 8137 --bind 10.0.2.2 --directory "$tmp/site" >"$tmp/site2.log" 2>&1 &
 
+# À retirer : passage de la version publiée à celle-ci
+services() { adb shell dumpsys activity services $app | grep -oE 'ServiceRecord\{[^}]*' | grep -v Tuile || true; }
+installer "$sorties/ancienne.apk"
+redemarrer 0
+guetter autre-vpn "$autre" 10.128.0.1; guetter coupee-vpn "$coupee" 10.128.0.1
+timeout 240 sh -c "until [ -s '$tmp/autre-vpn' ]; do sleep 0.2; done"; sleep 15; assez autre-vpn coupee-vpn
+services; echo "  version $(installee)"
+mettre_a_jour
+suivre
+services; echo "  version $(installee)"
+[ ! -s "$tmp/coupee-direct" ] || echo "  dernière sortie en direct : $(apres coupee-direct) s après l'ouverture"
+echo "  ok    de la version publiée à celle-ci"
+
+installer "$sorties/essai/app-essai.apk"
 redemarrer 0
 suivre
 for n in coupee-direct autre-direct; do
