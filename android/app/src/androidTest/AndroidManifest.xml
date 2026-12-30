@@ -11,5 +11,9 @@
                 <action android:name="android.net.VpnService" />
             </intent-filter>
         </service>
+        <provider
+            android:name="com.loucaslbp.tunnel.Cobaye"
+            android:authorities="com.loucaslbp.tunnel.cobaye"
+            android:exported="true" />
     </application>
 </manifest>

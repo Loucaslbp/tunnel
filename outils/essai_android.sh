@@ -22,9 +22,10 @@ sudo wg set wgessai listen-port 1637 private-key /etc/wireguard/srv peer "$(wg p
     preshared-key /etc/wireguard/psk allowed-ips 10.150.1.2/32,fd7d:76ee:e68f:a993::2/128
 sudo ip addr add 10.128.0.1/10 dev wgessai
 sudo ip link set wgessai up mtu 1320
+# On sait par où sort une appli : 10.128.0.1 ne lui répond qu'à travers le VPN, par la lettre A, et 10.0.2.2
+# qu'en direct, par la lettre D. Seul le faux airvpn.org répond à la même adresse dans les deux cas.
 sudo python3 outils/faux_serveur.py A &
-# Le faux airvpn.org répond à la même adresse en direct et dans le tunnel. Au ping, 10.0.2.2 ne répond
-# qu'en direct, et 10.128.0.1 qu'à travers le VPN : on sait ainsi par où sort une appli.
+sudo python3 outils/faux_serveur.py D 127.0.0.1 127. &
 sudo ip addr add 10.0.2.2/32 dev wgessai
 sudo iptables -I INPUT -i wgessai -d 10.0.2.2 -p icmp -j DROP
 sudo iptables -I INPUT ! -i wgessai -d 10.128.0.1 -p icmp -j DROP
@@ -135,21 +136,27 @@ visiter 6-refusee
 grep -q "v$prefixe.$((code + 2))/tunnel.apk" "$tmp/site.log" || { echo "ÉCHEC : jamais téléchargée"; exit 1; }
 echo "  ok    téléchargée puis refusée"
 
-echo "Une appli sans Internet, téléphone redémarré"
+echo "Une appli coupée et « VPN permanent », téléphone redémarré"
+adb uninstall $app >/dev/null
+adb install "$sorties/essai/app-essai.apk" >/dev/null
+adb shell appops set $app REQUEST_INSTALL_PACKAGES allow
+adb shell appops set $app ACTIVATE_VPN allow
 adb shell am instrument -w -e conf "$(base64 -w0 <<<"$conf")" -e redemarrage oui \
     -e class $app.EssaiTest#avantRedemarrage $app.test/androidx.test.runner.AndroidJUnitRunner >"$tmp/avant.log"
 grep -q '^OK (1 test)' "$tmp/avant.log" || { cat "$tmp/avant.log"; exit 1; }
 uid() { adb shell pm list packages -U "$1" | sed -n "s/^package:$1 uid:\([0-9]*\).*/\1/p"; }
-coupee=$(uid $app.test) autre=$(uid com.google.android.gms) tunnel=$(uid $app)
-adb root >/dev/null; sleep 3; adb wait-for-device
-adb shell "settings put secure always_on_vpn_app $app; settings put secure always_on_vpn_lockdown 1"
-adb reboot
-timeout 60 adb wait-for-disconnect; timeout 200 adb wait-for-device
-
+coupee=$(uid $app.test) autre=$(uid com.google.android.gms)
+redemarrer() { # redemarrer BLOCAGE : 1 pour « Bloquer les connexions sans VPN »
+    adb root >/dev/null; sleep 3; adb wait-for-device
+    adb shell "settings put secure always_on_vpn_app $app; settings put secure always_on_vpn_lockdown $1"
+    adb reboot
+    timeout 60 adb wait-for-disconnect; timeout 200 adb wait-for-device
+}
 guets=()
 guetter() { # guetter NOM UID ADRESSE : note quand cette appli joint l'adresse, en secondes depuis l'allumage
     adb shell su "$2" sh >"$tmp/$1" <<<"while [ ! -e /data/local/tmp/assez ]; do
-        ping -c 1 -W 1 $3 >/dev/null 2>&1 && cut -d ' ' -f 1 /proc/uptime; done; exit 0" &
+        if [ -n \"\$(nc -w 1 -W 1 $3 80 </dev/null 2>/dev/null)\" ]; then cut -d ' ' -f 1 /proc/uptime; fi
+        sleep 0.1; done; exit 0" &
     guets+=($!)
 }
 assez() { # arrête les guets et dit ce qu'ils ont vu
@@ -159,23 +166,40 @@ assez() { # arrête les guets et dit ce qu'ils ont vu
     adb shell rm /data/local/tmp/assez
     for g in "$@"; do echo "  $g : $(wc -l <"$tmp/$g") réponses $(sed -n '1p;$p' "$tmp/$g" | paste -sd ' ' -)"; done
 }
-attendre_reponse() { timeout 240 sh -c "until [ -s '$tmp/$1' ]; do sleep 0.2; done" || echo "  $1 : rien"; }
-rater() { echo "ÉCHEC : $1"; adb logcat -d | grep -E "GoBackend: Bring| Vpn |$app" | tail -40; exit 1; }
-guetter coupee-direct "$coupee" 10.0.2.2
-guetter coupee-vpn "$coupee" 10.128.0.1
-guetter autre-direct "$autre" 10.0.2.2
-guetter autre-vpn "$autre" 10.128.0.1
-guetter tunnel-direct "$tunnel" 10.0.2.2 # lui seul a le droit de sortir avant l'ouverture
-attendre_reponse autre-vpn
-sleep 10
-assez coupee-direct coupee-vpn autre-direct autre-vpn tunnel-direct
-[ -s "$tmp/autre-vpn" ] || rater "le tunnel ne s'est pas ouvert tout seul"
-[ ! -s "$tmp/autre-direct" ] || rater "une appli est sortie en direct"
-[ ! -s "$tmp/coupee-direct" ] && [ ! -s "$tmp/coupee-vpn" ] || rater "l'appli coupée a eu Internet"
-[ "$(adb logcat -d | grep -c 'Bringing tunnel airvpn UP')" = 1 ] || rater "le tunnel s'est rouvert : l'appli y est passée un instant"
-echo "  ok    tunnel ouvert tout seul, et rien pour l'appli coupée dès le départ"
+rater() { echo "ÉCHEC : $1"; adb logcat -d | grep -E "WireGuard/Tunnel| Vpn |$app" | tail -40; exit 1; }
+suivre() { # guette les deux applis dans les deux sens, jusqu'à 10 secondes après l'ouverture du tunnel
+    guetter coupee-direct "$coupee" 10.0.2.2
+    guetter coupee-vpn "$coupee" 10.128.0.1
+    guetter autre-direct "$autre" 10.0.2.2
+    guetter autre-vpn "$autre" 10.128.0.1
+    timeout 240 sh -c "until [ -s '$tmp/autre-vpn' ]; do sleep 0.2; done" || true
+    sleep 10
+    assez coupee-direct coupee-vpn autre-direct autre-vpn
+    [ -s "$tmp/autre-vpn" ] || rater "le tunnel ne s'est pas ouvert tout seul"
+    [ ! -s "$tmp/coupee-vpn" ] || rater "l'appli coupée est passée par le VPN"
+}
+apres() { # apres NOM : secondes entre l'ouverture du tunnel et la dernière sortie de NOM
+    awk 'NR == FNR {if (FNR == 1) debut = $1; next} {fin = $1} END {print int(fin - debut)}' \
+        "$tmp/autre-vpn" "$tmp/$1"
+}
+redemarrer 0
+suivre
+for n in coupee-direct autre-direct; do
+    [ ! -s "$tmp/$n" ] || [ "$(apres $n)" -lt 2 ] || rater "$n, alors que le tunnel est ouvert"
+done
+echo "  ok    tunnel ouvert tout seul, et plus rien pour l'appli coupée"
 
-echo "Blocage retiré dans les réglages d'Android"
+echo "L'appli coupée, réinstallée"
+adb uninstall $app.test >/dev/null
+adb install "$sorties/androidTest/essai/app-essai-androidTest.apk" >/dev/null
+adb shell cmd deviceidle whitelist +$app.test >/dev/null
+coupee=$(uid $app.test)
+suivre
+[ ! -s "$tmp/coupee-direct" ] || rater "l'appli réinstallée a retrouvé Internet"
+echo "  ok    toujours coupée"
+
+echo "Mise à jour, tunnel ouvert"
+publier $((code + 1)) "$sorties/suivante1.apk"
 toucher() { # touche l'élément de l'écran qui porte ce texte ou ce nom
     local vue=""
     for _ in $(seq 20); do
@@ -187,18 +211,17 @@ toucher() { # touche l'élément de l'écran qui porte ce texte ou ce nom
     adb shell input tap $(sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/' <<<"$vue" \
         | awk '{print int(($1 + $3) / 2), int(($2 + $4) / 2)}')
 }
-adb shell "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -a android.settings.VPN_SETTINGS" >/dev/null
-toucher com.android.settings:id/settings_button
-# Les paquets de l'appli et l'interface par où ils partent, même si Android jette encore les réponses
-adb shell su 0 tcpdump -i any -nltt icmp and dst 10.0.2.2 >"$tmp/paquets" 2>/dev/null &
-guetter coupee-direct "$coupee" 10.0.2.2
-guetter retour-vpn "$coupee" 10.128.0.1
-toucher '"Block connections without VPN"'
-attendre_reponse retour-vpn
-sleep 10
-assez coupee-direct retour-vpn
-[ -s "$tmp/retour-vpn" ] && grep -q ' tun' "$tmp/paquets" || rater "l'appli n'est pas revenue dans le VPN"
-fuite=$(awk '$2 !~ /^tun/ {if (!n++) debut = $1; fin = $1} END {print int((fin - debut) * 1000)}' "$tmp/paquets")
-[ "$fuite" -lt 3000 ] || rater "sortie en direct pendant $fuite ms"
-echo "  ok    revenue dans le VPN, après $fuite ms en direct"
+adb shell "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -W -n $app/.MainActivity" >/dev/null
+toucher '"Installer"'
+for _ in $(seq 60); do [ "$(installee)" != $((code + 1)) ] || break; sleep 1; done
+[ "$(installee)" = $((code + 1)) ] || rater "version $(installee)"
+suivre
+echo "  ok    Android a rouvert le tunnel, et l'appli est toujours coupée"
+
+echo "Téléphone redémarré, avec le blocage d'Android"
+redemarrer 1
+suivre
+[ ! -s "$tmp/coupee-direct" ] || rater "l'appli coupée est sortie en direct"
+[ ! -s "$tmp/autre-direct" ] || rater "une appli est sortie en direct"
+echo "  ok    rien ne sort avant l'ouverture du tunnel"
 echo "Android : tout est bon."

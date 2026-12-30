@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Services d'essai au bout d'un tunnel : port 80, il dit son nom ; port 81, il envoie 3 Mo ;
-port 53, il répond aux questions DNS par sa propre adresse.
+"""Services d'essai au bout d'un tunnel : port 80, il dit son nom, en TCP et en UDP ; port 81, il envoie
+3 Mo ; port 82, il parle sans fin ; port 53, il répond aux questions DNS par sa propre adresse.
 
 Usage : faux_serveur.py NOM [ADRESSE] [DÉBUT_DES_ADRESSES_CLIENTS]
 Par défaut, l'adresse des serveurs AirVPN et celle de leurs clients.
 """
+import contextlib
 import socketserver
 import sys
 import threading
+import time
 
 NOM = sys.argv[1]
 ADRESSE = sys.argv[2] if len(sys.argv) > 2 else "10.128.0.1"
@@ -23,6 +25,20 @@ class Nom(socketserver.BaseRequestHandler):
     def handle(self):
         if par_le_tunnel(self.client_address):
             self.request.sendall(NOM.encode())
+
+
+class NomUdp(socketserver.BaseRequestHandler):
+    def handle(self):
+        if par_le_tunnel(self.client_address):
+            self.request[1].sendto(NOM.encode(), self.client_address)
+
+
+class Bavard(socketserver.BaseRequestHandler):
+    def handle(self):
+        with contextlib.suppress(OSError):
+            while par_le_tunnel(self.client_address):
+                self.request.sendall(b".")
+                time.sleep(0.1)
 
 
 class Gros(socketserver.BaseRequestHandler):
@@ -47,6 +63,8 @@ class Dns(socketserver.BaseRequestHandler):
 
 
 socketserver.ThreadingTCPServer.allow_reuse_address = True
-threading.Thread(target=socketserver.UDPServer((ADRESSE, 53), Dns).serve_forever).start()
-threading.Thread(target=socketserver.ThreadingTCPServer((ADRESSE, 81), Gros).serve_forever).start()
+for serveur, port, service in ((socketserver.UDPServer, 53, Dns), (socketserver.UDPServer, 80, NomUdp),
+                               (socketserver.ThreadingTCPServer, 81, Gros),
+                               (socketserver.ThreadingTCPServer, 82, Bavard)):
+    threading.Thread(target=serveur((ADRESSE, port), service).serve_forever).start()
 socketserver.ThreadingTCPServer((ADRESSE, 80), Nom).serve_forever()
